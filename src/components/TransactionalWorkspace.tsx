@@ -1,4 +1,8 @@
 import './workspace.css'
+import './book-export.css'
+import { initialState } from '../family-store'
+import { familyId } from '../family-guide'
+import ExportBook from './ExportBook'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { openProofStore } from '../transactional-plan-store'
@@ -68,9 +72,24 @@ function TransferImport({ store, onCommit, onReconciled }: { store: Store; onCom
   const [success, setSuccess] = useState('')
   const [busy, setBusy] = useState(false)
   const pending = useRef(false)
+  const [hasFiles, setHasFiles] = useState(false)
   const zip = useRef<HTMLInputElement>(null)
   const family = useRef<HTMLInputElement>(null)
-  function clearPreview() { setStaged(undefined); setSeparate(undefined); setComparison(undefined); setAttested(false); setError(''); setSuccess('') }
+  function clearPreview() { setHasFiles(Boolean(zip.current?.files?.length || family.current?.files?.length)); setStaged(undefined); setSeparate(undefined); setComparison(undefined); setAttested(false); setError(''); setSuccess('') }
+  async function startEmpty() {
+    if (!onCommit || pending.current || staged || zip.current?.files?.length || family.current?.files?.length) return
+    pending.current = true; setBusy(true); setError('')
+    try {
+      const document: TransferDocument = { version: 3, trip: { version: 1, drafts: [] }, trips: [], journals: { version: 1, journals: [] }, family: initialState(), media: new Map() }
+      // A deliberately empty baseline has no historical export date. A later
+      // import still requires comparison, review and explicit confirmation.
+      const baseline = await checkpointFor({ document, paired: false, times: { archiveAt: 0, familyAt: 0 } })
+      const created = await store.publishTransfer(document, undefined, baseline)
+      window.location.hash = 'philippines'
+      onCommit(created)
+    } catch (cause) { setError(errorText(cause)) }
+    finally { pending.current = false; setBusy(false) }
+  }
   async function review(event: FormEvent) {
     event.preventDefault()
     const archive = zip.current?.files?.[0]
@@ -118,6 +137,12 @@ function TransferImport({ store, onCommit, onReconciled }: { store: Store; onCom
   return <section className="workspace-heading page-width" aria-labelledby="transfer-title">
     <p className="eyebrow">Copie locale · aucune synchronisation</p>
     {onCommit ? <>
+      {!hasFiles && !staged && <section className="family-day-card">
+        <p className="eyebrow">Première visite · Philippines 2027</p>
+        <strong>Commencer sans sauvegarde</strong>
+        <p>Ouvrez les 21 journées dans un nouveau carnet sur cet appareil. Rien n’est repris de l’ancien carnet. Si vous avez déjà préparé votre voyage, importez plutôt vos deux fichiers ci-dessous.</p>
+        <button className="button" disabled={busy} onClick={() => void startEmpty()}>Créer mon espace et ouvrir les Philippines</button>
+      </section>}
       <h1 id="transfer-title">Importer mes voyages</h1>
       <p>Choisissez les deux sauvegardes du même appareil. Elles restent dans ce navigateur et rien n’est envoyé en ligne.</p>
       <p>L’ancien carnet reste intact. Les changements ultérieurs de l’ancien carnet ne seront pas repris automatiquement. Les brouillons non enregistrés, l’audio et les préférences ne font pas partie de ces deux fichiers.</p>
@@ -224,6 +249,7 @@ function WorkspaceRoutes({ store, initial }: { store: Store; initial: TransferDo
   const journalSharing = route === 'journal-share'
   const trip = data.trips.find(item => item.id === tripId)
   const journal = data.journals.journals.find(item => item.tripId === tripId)
+  const family = trip?.id === familyId ? data.family : undefined
   const journey = (id: string) => `journey/${encodeURIComponent(tripId)}/${encodeURIComponent(id)}`
   const edit = (id?: string) => `trip-create/${encodeURIComponent(tripId)}${id ? `/${encodeURIComponent(id)}` : ''}`
   const journalRoute = `trip/${encodeURIComponent(tripId)}`
@@ -276,8 +302,8 @@ function WorkspaceRoutes({ store, initial }: { store: Store; initial: TransferDo
       update: async operation => { await store.updateFamily(operation); await refresh.current() },
       ensureTrip: async familyTrip => { await store.ensureFamilyTrip(familyTrip); await refresh.current() },
     }} />}
-    {route === 'plan' && <TripPlanner key={view} authority={store} id={tripId} panel={parts[2] === 'map' ? 'map' : 'programme'} back={() => go('carnet')} openJournal={() => go(journalRoute)} openMotion={() => go(`motion/${encodeURIComponent(tripId)}`)} openPlannedStep={stop => go(`${edit()}/planned/${encodeURIComponent(stop.id)}/${encodeURIComponent(stop.place)}`)} />}
-    {validDay && <TodayPanel key={view} initialDate={parts[2]} id={tripId} trip={trip} plan={() => go(`plan/${encodeURIComponent(tripId)}`)} open={id => go(journey(id))}
+    {route === 'plan' && <TripPlanner family={family} key={view} authority={store} id={tripId} panel={parts[2] === 'map' ? 'map' : 'programme'} back={() => go('carnet')} openJournal={() => go(journalRoute)} openMotion={() => go(`motion/${encodeURIComponent(tripId)}`)} openPlannedStep={stop => go(`${edit()}/planned/${encodeURIComponent(stop.id)}/${encodeURIComponent(stop.place)}`)} />}
+    {validDay && <TodayPanel family={family} key={view} initialDate={parts[2]} id={tripId} trip={trip} plan={() => go(`plan/${encodeURIComponent(tripId)}`)} open={id => go(journey(id))}
       capture={(date, stops) => <TransactionalQuickMemory key={date} date={date} stops={stops} tripAvailable={Boolean(trip)} tripId={tripId} store={store} open={id => go(journey(id))} />} />}
     {route === 'motion' && <FreshReader key={view} store={store}>{document => {
       const current = document.trips.find(item => item.id === tripId)
@@ -288,11 +314,24 @@ function WorkspaceRoutes({ store, initial }: { store: Store; initial: TransferDo
     {route === 'trip' && (trip || journal) && <section className="trip-journal page-width"><p className="eyebrow">Carnet personnel</p><h1>{journal?.destination ?? trip?.destination}</h1>
       {trip && trip.id !== legacyId && <a className="button" href={`#${edit()}`}>Écrire un chapitre</a>}
       {tripId === legacyId && <a href="#historique">Journées du carnet d’origine</a>}
+      {journal && journal.chapters.length > 0 && <WorkspaceBook key={tripId} store={store} tripId={tripId} />}
       <ul>{journal?.chapters.map(chapter => <li key={chapter.id}><a href={`#${journey(chapter.id)}`}>{chapter.title}</a></li>)}</ul>
     </section>}
     {route === 'historique' && <section className="trip-journal page-width"><h1>Journées du carnet d’origine</h1><p>Les modifications restent dans cette copie. Elles ne changent pas l’ancien carnet.</p><a className="button" href={`#${historicalEditor()}`}>Écrire dans le carnet d’origine</a><ul>{data.trip.drafts.map(draft => <li key={draft.id}><a href={`#draft/${encodeURIComponent(draft.id)}`}>{draft.title}</a></li>)}</ul></section>}
     {showChapter && (shareReturn ? <FreshReader key={view} store={store}>{chapterView}</FreshReader> : chapterView(data))}
     {(!['', 'carnet', 'main', 'tools', 'plan', 'motion', 'trip', 'today', 'historique', 'historique-create', 'historique-share', 'draft', 'journey', 'journal-share', 'trip-create', 'philippines'].includes(route) || (route === 'today' && !validDay) || (route === 'trip' && !trip && !journal) || ((route === 'journey' || historical || journalSharing || isEditor) && !showChapter)) && <section className="workspace-heading page-width"><h1>Cette page n’est pas disponible dans l’espace de transfert</h1><p>Aucune action n’a été effectuée sur l’ancien carnet.</p><a href="#carnet">Retour aux voyages</a></section>}
+  </>
+}
+
+function WorkspaceBook({ store, tripId }: { store: Store; tripId: string }) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <button className="button button-outline book-open-button" onClick={() => setOpen(true)}>Composer mon livre PDF</button>
+    {open && <FreshReader store={store}>{snapshot => {
+      const journal = snapshot.journals.journals.find(item => item.tripId === tripId)
+      return journal ? <ExportBook destination={journal.destination} chapters={journal.chapters} blobs={snapshot.media} close={() => setOpen(false)} />
+        : <p role="alert">Ce carnet n’est plus disponible.</p>
+    }}</FreshReader>}
   </>
 }
 

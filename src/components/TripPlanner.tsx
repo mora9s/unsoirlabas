@@ -17,6 +17,7 @@ import { saveUpcomingMetadataUnlocked } from '../trip-journals'
 import { updateStaySelection } from '../stay-composer'
 import type { StayPlan } from '../stay-composer'
 import StayComposer from './StayComposer'
+import type { FamilyState } from '../family-store'
 import type { openProofStore } from '../transactional-plan-store'
 import type { Journals } from '../trip-journals'
 import type { Draft } from '../journal'
@@ -27,7 +28,7 @@ const emptyPlan = () => ({ ideas: [], stops: [], notes: '', options: [] }) as No
 const noChapters: Draft[] = []
 
 type Authority = Pick<Awaited<ReturnType<typeof openProofStore>>, 'read' | 'updatePlan' | 'subscribe'> & Partial<Pick<Awaited<ReturnType<typeof openProofStore>>, 'removeMapStop'>>
-type Props = { id: string; panel?: 'programme' | 'map'; back: () => void; openJournal: () => void; openMotion: () => void; openPlannedStep: (stop: PlanStop) => void; authority?: Authority }
+type Props = { family?: FamilyState; id: string; panel?: 'programme' | 'map'; back: () => void; openJournal: () => void; openMotion: () => void; openPlannedStep: (stop: PlanStop) => void; authority?: Authority }
 
 export default function TripPlanner(props: Props) {
   return props.authority ? <Planner {...props} /> : <LegacyPlanner {...props} />
@@ -36,7 +37,7 @@ function LegacyPlanner(props: Props) {
   const journals = useHydratedJournals()
   return <Planner {...props} legacyJournals={journals.data} />
 }
-function Planner({ id, panel = 'programme', back, openJournal, openMotion, openPlannedStep, authority, legacyJournals }: Props & { legacyJournals?: Journals }) {
+function Planner({ id, family, panel = 'programme', back, openJournal, openMotion, openPlannedStep, authority, legacyJournals }: Props & { legacyJournals?: Journals }) {
   const readOnly = !authority && isLegacyConsultation()
   const [stored, setStored] = useState<ReturnType<typeof readUpcoming>>(() => authority ? { trips: [], error: '' } : readUpcoming())
   const [journals, setJournals] = useState<Journals>({ version: 1, journals: [] })
@@ -172,7 +173,7 @@ function Planner({ id, panel = 'programme', back, openJournal, openMotion, openP
     {!trip ? <div className="planner-empty"><p className="eyebrow">Le voyage</p><h1 id="planner-title">Ce voyage est introuvable</h1><p>Il n’est plus enregistré dans ce navigateur. Vos autres voyages restent accessibles depuis l’accueil.</p>{!authority && <button className="button" onClick={back}>Retour au carnet</button>}</div> : <>
       {readOnly && <p>Programme historique en consultation. <a href="#tools">Préparer le transfert pour le modifier dans l’espace local →</a></p>}
       <header className="planner-intro"><p className="eyebrow">{panel === 'map' ? 'Situer les envies, relier les escales' : 'Un jour, une nouvelle découverte'}</p><h1 id="planner-title">{panel === 'map' ? 'Votre voyage sur la carte' : 'Le programme de votre voyage'}</h1><p>Départ le {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long' }).format(new Date(`${trip.departure}T12:00:00`))}{(daysUntil(trip.departure,new Date()) ?? 0) > 0 ? ` · J−${daysUntil(trip.departure,new Date())}` : ''}</p>{!authority && <button className="button button-outline" onClick={openJournal}>Ouvrir le carnet</button>}<button className="button button-outline" onClick={openMotion}>Voir le voyage animé</button></header>
-      <div><Suspense fallback={<p role="status">Ouverture de la carte…</p>}><RouteBuilder departure={trip.departure} canTellDay={Boolean(authority)} readOnly={readOnly} tripId={id} stops={plan.stops} chapters={chapters}
+      <div><Suspense fallback={<p role="status">Ouverture de la carte…</p>}><RouteBuilder family={family} departure={trip.departure} canTellDay={Boolean(authority)} readOnly={readOnly} tripId={id} stops={plan.stops} chapters={chapters}
         save={(update, onError) => save(current => ({ ...current, stops: update(current.stops) }), onError)}
         removeStop={authority?.removeMapStop ? async (opening, shown) => {
           const restore = await authority.removeMapStop!(id, opening, shown)
@@ -183,7 +184,7 @@ function Planner({ id, panel = 'programme', back, openJournal, openMotion, openP
       <div hidden={panel !== 'programme'}><DailyPlan readOnly={readOnly} chapters={chapters} trip={trip} update={updated => save(current => ({ ...current, stops: mergeStopUpdate(current.stops, plan.stops.find(item => item.id === updated.id)!, updated) }))}
         commit={authority ? (base, updated, onError) => save(current => ({ ...current, stops: mergeStopUpdate(current.stops, base, updated) }), onError) : undefined} />
       </div>{!authority && <OfflineAccess />}
-      <StayComposer readOnly={readOnly} key={id} selection={plan} destination={trip.destination} transactional={!!authority} onSave={saveStay} />
+      <StayComposer showGuide={!!family || /philippines|cebu|panglao|bohol|siquijor/i.test(trip.destination)} readOnly={readOnly} key={id} selection={plan} destination={trip.destination} transactional={!!authority} onSave={saveStay} />
       <details className="planner-organize" open><summary>Organiser mes étapes, envies et notes</summary><div className="planner-grid">
         <section className="planner-panel" aria-labelledby="ideas-title"><p className="eyebrow">01 · L’inspiration</p><h2 id="ideas-title">Ce qui vous attire.</h2><p>Gardez des envies sans décider encore du programme.</p>
           <ul>{plan.ideas.map(item => <li key={item.id}><span>{item.text}</span>{!readOnly && <button className="text-button" aria-label={`Retirer l’envie ${item.text}`} disabled={listBusy} onClick={() => removeItem('ideas', item)}>Retirer</button>}</li>)}</ul>

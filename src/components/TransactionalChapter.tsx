@@ -113,6 +113,6 @@ export default function TransactionalChapter({ document, tripId, chapterId, hist
   if (shareReturn) return <ChapterShareStudio draft={draft} destination={opening.destination ?? ''} departure={opening.departure} returnHref={shareReturn} />
   const link = draft.plannedStep
   const stop = link?.tripId === tripId ? trip?.plan?.stops.find(item => item.id === link.stepId) : undefined
-  return <CustomChapter draft={draft} home={home} edit={edit} share={share}
+  return <CustomChapter destination={opening.destination} draft={draft} home={home} edit={edit} share={share}
     plannedStepLabel={link ? stop ? `Étape prévue · ${stop.place}` : `Étape prévue retirée du plan · ${link.place}` : undefined} />
 }

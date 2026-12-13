@@ -16,7 +16,7 @@ function offlineShell(child = false, dedicated = false): Plugin {
       const bundled = Object.keys(bundle).filter(name => /\.(js|css)$/.test(name)).sort()
       const media = ['bacuit-island.jpg','chocolate-hills.jpg','el-nido-bay.jpg','el-nido-big-lagoon.jpg','el-nido-lagoon.jpg','limestone-island.jpg','manila-jeepney.jpg','manila-sunset.jpg','nakabuang-beach.webm','port-barton.jpg'].map(name => `/assets/${name}`)
       const visayas = ['apo','moalboal','siquijor','turtle','bohol','cebu'].map(photo => `/assets/visayas/${photo}.jpg`)
-      const files = [documentPath,'/favicon.svg','/icons.svg','/manifest.webmanifest','/icons/icon-192.png','/icons/icon-512.png', ...media, ...visayas, ...bundled.map(name => `/${name}`)]
+      const files = [documentPath,'/favicon.svg','/icons.svg','/manifest.webmanifest','/icons/icon-192.png','/icons/icon-512.png', ...media, ...visayas, '/assets/visayas/places.json', ...bundled.map(name => `/${name}`)]
       const hash = createHash('sha256')
       // Include worker logic as well as shell bytes so code-only updates invalidate it.
       hash.update(offlineShell.toString())

@@ -3,14 +3,13 @@ import { expect, test } from '@playwright/test'
 const trip = { id: 'philippines-family', destination: 'Philippines', departure: '2027-03-10', endDate: '2027-03-20' }
 
 const geocode = [{ place_id: 1, osm_type: 'relation', osm_id: 1234, lat: '10.3157', lon: '123.8854', display_name: 'Cebu City, Philippines', name: 'Cebu City' }]
-const overpass = {
-  version: 0.6,
-  generator: 'Overpass API',
-  osm3s: { timestamp_osm_base: '2026-10-04T12:09:43Z' },
-  elements: [
-    ...Array.from({ length: 6 }, (_, index) => ({ type: 'node', id: 300 + index, lat: 10.3157 + index * 0.001, lon: 123.8854, tags: { amenity: 'restaurant', name: `Cebu Restaurant ${index + 1}` } })),
-    ...Array.from({ length: 6 }, (_, index) => ({ type: 'way', id: 400 + index, center: { lat: 10.32 + index * 0.001, lon: 123.89 }, tags: { tourism: index % 2 ? 'viewpoint' : 'attraction', name: `Cebu Activity ${index + 1}` } })),
-    { type: 'node', id: 300, lat: 10.3157, lon: 123.8854, tags: { amenity: 'restaurant', name: 'Cebu Restaurant 1' } },
+const guide = {
+  timestamp: '2026-10-04T12:09:43Z', bounds: [8.9,123.1,10.55,124.55],
+  places: [
+    ...Array.from({ length: 6 }, (_, index) => ['node', 300 + index, 10.3157 + index * 0.001, 123.8854, 'restaurant', `Cebu Restaurant ${index + 1}`]),
+    ...Array.from({ length: 6 }, (_, index) => ['way', 400 + index, 10.32 + index * 0.001, 123.89, 'activity', `Cebu Activity ${index + 1}`]),
+    ['node', 300, 10.3157, 123.8854, 'restaurant', 'Cebu Restaurant 1'],
+    ['node', 992, 10.35, 123.8854, 'activity', 'Hors du rayon'],
   ],
 }
 
@@ -23,33 +22,32 @@ async function openPlanner(page: import('@playwright/test').Page, viewport?: { w
 
 test('exploration explicite Philippines, filtres de proximité et choix non automatiques', async ({ page }) => {
   let geocodeRequests = 0
-  let overpassRequests = 0
+  let guideRequests = 0
   await page.route('https://nominatim.openstreetmap.org/**', async route => {
     geocodeRequests += 1
     await route.fulfill({ json: geocode })
   })
-  await page.route('https://overpass-api.de/api/interpreter', async route => {
-    overpassRequests += 1
-    const form = new URLSearchParams(route.request().postData() ?? '')
-    expect(form.get('data')).toContain('around:2500,10.315700,123.885400')
-    expect(form.get('data')).toContain('[timeout:12]')
-    expect(form.get('data')?.match(/out center tags 60;/g)).toHaveLength(2)
-    expect(form.get('data')).toContain('[amenity=restaurant][name]')
-    await route.fulfill({ json: overpass })
+  await page.route('**/assets/visayas/places.json', async route => {
+    guideRequests += 1
+    expect(route.request().method()).toBe('GET')
+    expect(new URL(route.request().url()).search).toBe('')
+    await route.fulfill({ json: guide })
   })
   await openPlanner(page)
   expect(geocodeRequests).toBe(0)
-  expect(overpassRequests).toBe(0)
+  expect(guideRequests).toBe(0)
   await page.getByLabel('Ville ou étape à explorer').fill('Cebu City, Philippines')
   await page.getByRole('button', { name: 'Rechercher une destination' }).click()
   await expect(page.getByText('Cebu City, Philippines', { exact: true })).toBeVisible()
   expect(geocodeRequests).toBe(1)
-  expect(overpassRequests).toBe(0)
+  expect(guideRequests).toBe(0)
   await page.getByRole('button', { name: 'Explorer autour' }).click()
   await expect(page.getByRole('heading', { name: /Restaurants/ })).toBeVisible()
-  expect(overpassRequests).toBe(1)
+  expect(guideRequests).toBe(1)
   await expect(page.getByText('Cebu Restaurant 1')).toBeVisible()
   await expect(page.getByText('Cebu Activity 1')).toBeVisible()
+  await expect(page.locator('.stay-category h4')).toHaveText([/Restaurants.*6 noms/, /Activités.*6 noms/])
+  await expect(page.getByText('Hors du rayon')).toHaveCount(0)
   await expect(page.getByText(/pas « les meilleurs »/)).toBeVisible()
   await expect(page.getByText(/sécurité ni l’adaptation d’un lieu aux enfants/)).toHaveCount(1)
   await page.getByText('Limites, données et vie privée').click()
@@ -88,7 +86,7 @@ test('proposition familiale flexible, journées verrouillées, révision et pers
   await expect(firstDay.getByRole('button', { name: '🔒 Journée verrouillée' })).toBeVisible()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('un-soir-la-bas-upcoming-v1')!)[0].plan.stay.days)).toHaveLength(2)
   await page.route('https://nominatim.openstreetmap.org/**', route => route.abort())
-  await page.route('https://overpass-api.de/**', route => route.abort())
+  await page.route('**/assets/visayas/places.json', route => route.abort())
   await page.reload()
   await expect(page.getByRole('heading', { name: /Vos envies gardées/ })).toContainText('3')
   await expect(page.locator('.stay-wishes').getByText('Cebu Museum', { exact: true })).toBeVisible()
@@ -114,7 +112,7 @@ test('captures source mockée, flux de choix et lecture hors ligne sur mobile et
   page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()) })
   for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000 }]) {
     await page.route('https://nominatim.openstreetmap.org/**', route => route.fulfill({ json: geocode }))
-    await page.route('https://overpass-api.de/api/interpreter', route => route.fulfill({ json: overpass }))
+    await page.route('**/assets/visayas/places.json', route => route.fulfill({ json: guide }))
     await page.setViewportSize(viewport)
     await page.goto('/')
     await page.evaluate(({ trip }) => localStorage.setItem('un-soir-la-bas-upcoming-v1', JSON.stringify([trip])), { trip })
@@ -151,7 +149,7 @@ test('change de contexte Cebu–Panglao–Cebu sans mélanger les envies et ouvr
     const panglao = query.toLowerCase().includes('panglao')
     return route.fulfill({ json: [{ place_id: panglao ? 2 : 1, osm_type: 'relation', osm_id: panglao ? 5678 : 1234, lat: panglao ? '9.6' : '10.3157', lon: panglao ? '123.85' : '123.8854', display_name: panglao ? 'Panglao, Bohol, Philippines' : 'Cebu City, Philippines', name: panglao ? 'Panglao' : 'Cebu City' }] })
   })
-  await page.route('https://overpass-api.de/api/interpreter', route => route.fulfill({ json: { ...overpass, elements: [{ type: 'node', id: 991, lat: 10.316, lon: 123.886, tags: { amenity: 'restaurant', name: '<img src=x onerror=alert(1)>' } }, ...overpass.elements.slice(0, 2)] } }))
+  await page.route('**/assets/visayas/places.json', route => route.fulfill({ json: { ...guide, places: [['node',991,10.316,123.886,'restaurant','<img src=x onerror=alert(1)>'], ...guide.places.slice(0, 2)] } }))
   await openPlanner(page, { width: 390, height: 844 })
   expect(tilesRequested).toBe(0)
   await page.getByLabel('Ville ou étape à explorer').fill('Cebu City')
@@ -236,7 +234,7 @@ test('conserve un séjour historique avec contextes vides après exploration et 
   const legacy = { anchor: { name: 'Cebu City', latitude: 10.3157, longitude: 123.8854 }, places: [{ id: 'legacy-a', name: 'Legacy museum', category: 'activity', source: 'manual', latitude: 10.315, longitude: 123.886 }], days: [{ id: 'legacy-day', title: 'Jour 1', placeIds: ['legacy-a'], locked: true }], daysCount: 1 }
   await page.addInitScript(({ trip, legacy }) => localStorage.setItem('un-soir-la-bas-upcoming-v1', JSON.stringify([{ ...trip, plan: { ideas: [], stops: [], notes: '', stay: legacy, stayContexts: [] } }])), { trip, legacy })
   await page.route('https://nominatim.openstreetmap.org/**', route => route.fulfill({ json: new URL(route.request().url()).searchParams.get('q')?.includes('Panglao') ? [{ ...geocode[0], lat: '9.6', lon: '123.85', name: 'Panglao', display_name: 'Panglao, Philippines' }] : geocode }))
-  await page.route('https://overpass-api.de/api/interpreter', route => route.fulfill({ json: overpass }))
+  await page.route('**/assets/visayas/places.json', route => route.fulfill({ json: guide }))
   await page.route('https://tile.openstreetmap.org/**', route => route.abort())
   await page.goto('/#plan/philippines-family')
   for (const query of ['Cebu City', 'Panglao', 'Cebu City']) {
@@ -252,9 +250,9 @@ test('conserve un séjour historique avec contextes vides après exploration et 
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('un-soir-la-bas-upcoming-v1')!)[0].plan.stay)).toEqual(legacy)
 })
 
-test('erreur Overpass n’est jamais présentée comme une absence de lieux', async ({ page }) => {
+test('erreur de lecture du guide n’est jamais présentée comme une absence de lieux', async ({ page }) => {
   await page.route('https://nominatim.openstreetmap.org/**', route => route.fulfill({ json: geocode }))
-  await page.route('https://overpass-api.de/api/interpreter', route => route.fulfill({ status: 504, body: 'timeout' }))
+  await page.route('**/assets/visayas/places.json', route => route.fulfill({ status: 504, body: 'timeout' }))
   await openPlanner(page, { width: 390, height: 844 })
   await page.getByRole('button', { name: 'Rechercher une destination' }).click()
   await page.getByRole('button', { name: 'Explorer autour' }).click()
@@ -262,4 +260,27 @@ test('erreur Overpass n’est jamais présentée comme une absence de lieux', as
   await expect(page.getByText(/Aucun nom de cette catégorie/)).toHaveCount(0)
   await expect(page.getByText(/Aucune liste affichée/)).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+})
+
+test('hors du guide : la recherche distante reste explicite et bornée', async ({ page }) => {
+  await page.route('https://tile.openstreetmap.org/**', route => route.abort())
+  await page.route('https://nominatim.openstreetmap.org/**', route => route.fulfill({ json: [
+    { ...geocode[0], lat: '14.6', lon: '120.98', name: 'Manille', display_name: 'Manille, centre de test' },
+  ] }))
+  const requests: string[] = []
+  await page.route('https://overpass-api.de/api/interpreter', route => {
+    requests.push(new URLSearchParams(route.request().postData() ?? '').get('data') ?? '')
+    return route.fulfill({ json: { elements: [{ type: 'node', id: 33, lat: 14.601, lon: 120.981, tags: { name: 'Repère hors guide', tourism: 'viewpoint' } }] } })
+  })
+  await openPlanner(page)
+  await page.getByLabel('Ville ou étape à explorer').fill('Manille')
+  await page.getByRole('button', { name: 'Rechercher une destination' }).click()
+  const explore = page.getByRole('button', { name: 'Explorer autour' })
+  await expect(explore).toBeVisible()
+  expect(requests).toEqual([])
+  await explore.click()
+  await expect(page.locator('.stay-results')).toContainText('Repère hors guide')
+  expect(requests).toHaveLength(1)
+  expect(requests[0].match(/out center tags 60;/g)).toHaveLength(2)
+  expect(requests[0]).toContain('around:2500,14.600000,120.980000')
 })

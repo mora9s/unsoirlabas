@@ -43,7 +43,7 @@ function MemoryForm({ tripId, date, stops, tripAvailable, scope, session, append
     const recovered = session.read().draft
     if (recovered) return recovered
     const plannedStep = linkFor(stops[0])
-    return { id: createId(), title: date, story: '', memories: '', tone: '', media: [], coverId: '', status: 'draft', ...(plannedStep ? { plannedStep } : {}) }
+    return { id: `quick-free-${createId()}`, title: date, story: '', memories: '', tone: '', media: [], coverId: '', status: 'draft', ...(plannedStep ? { plannedStep } : {}) }
   })
   const [binding, setBinding] = useState(() => {
     const recovered = session.read()

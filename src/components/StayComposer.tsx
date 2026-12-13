@@ -1,13 +1,17 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { stages } from '../family-data'
 import { createId } from '../id'
 import { composeDays, haversineKm, savedStayContext, stayContextKey, staySelectionSnapshot } from '../stay-composer'
 import type { GeoPoint, StayDay, StayPlace, StayPlan, StaySelection } from '../stay-composer'
 import { geocodeDestination, ProviderError, searchNearby, storeObservedCandidates } from '../stay-providers'
 import type { GeocodedPlace, PoiSearchResult } from '../stay-providers'
 
+const guideCentres = stages.map(stage => ({
+  name: stage.name, label: stage.island, sourceId: stage.id, latitude: stage.lat, longitude: stage.lon,
+}))
 const StayMap = lazy(() => import('./StayMap'))
 
-type Props = { readOnly?: boolean; selection: StaySelection; destination: string; transactional: boolean; onSave: (plan: StayPlan, expected: string) => Promise<boolean> }
+type Props = { showGuide?: boolean; readOnly?: boolean; selection: StaySelection; destination: string; transactional: boolean; onSave: (plan: StayPlan, expected: string) => Promise<boolean> }
 const defaultPoint = (place: GeocodedPlace): StayPlan['anchor'] => ({ name: place.name, latitude: place.latitude, longitude: place.longitude })
 
 export default function StayComposer(props: Props) {
@@ -24,7 +28,7 @@ function ReadOnlyStay({ selection }: { selection: StaySelection }) {
   if (!stay) return null
   return <section className="stay-composer"><h2>Votre séjour</h2>{contexts.length > 1 && <label>Centre enregistré<select value={key} onChange={event => setKey(event.target.value)}>{contexts.map(item => <option key={item.key} value={item.key}>{item.stay.anchor.name}</option>)}</select></label>}<p>Centre choisi pour explorer : {stay.anchor.name} · pas un hébergement déclaré</p><button className="text-button" onClick={() => setShowMap(value => !value)}>{showMap ? 'Masquer la carte' : 'Afficher la carte'}</button>{showMap && <><p>Carte en consultation : sélectionnez un repère pour retrouver son nom ; aucun point ne sera ajouté.</p><Suspense fallback={<p role="status">Chargement de la carte…</p>}><StayMap anchor={stay.anchor} places={stay.places} days={stay.days} onPick={() => {}} onSelectPlace={setSelectedPlace} /></Suspense>{selectedPlace && <p role="status">{stay.places.find(place => place.id === selectedPlace)?.name}</p>}<p>Fond de carte chargé en direct ; les lieux restent lisibles hors connexion.</p></>}<h3>Vos lieux gardés</h3><ul>{stay.places.map(place => <li key={place.id}>{place.name} · {place.category === "restaurant" ? "Restaurant" : "Activité / repère"}{place.sourceUrl && <> · <a href={place.sourceUrl} target="_blank" rel="noreferrer">Voir la source ↗</a></>}</li>)}</ul><h3>Journées du séjour</h3>{stay.days.map(day => <article key={day.id}><h4>{day.title}{day.locked ? " · verrouillée" : ""}</h4>{day.placeIds.length ? <ul>{day.placeIds.map(id => <li key={id}>{stay.places.find(place => place.id === id)?.name}</li>)}</ul> : <p>Journée libre.</p>}</article>)}</section>
 }
-function EditableStay({ selection, destination, transactional, onSave }: Props) {
+function EditableStay({ showGuide, selection, destination, transactional, onSave }: Props) {
   const { stayContexts = [], selectedStayContextKey } = selection
   const stay = (selectedStayContextKey ? savedStayContext(selection, selectedStayContextKey) : undefined) ?? selection.stay
   const centreKey = stay ? stayContextKey(stay.anchor) : undefined
@@ -111,10 +115,14 @@ function EditableStay({ selection, destination, transactional, onSave }: Props) 
       const result = await searchNearby(place, active.signal)
       if (!stillCurrent(request, active.signal)) return
       if (!await persist({ ...working, anchor: anchorPoint }) || !stillCurrent(request, active.signal)) return
-      setDraft(null); setShowMap(true)
+      setDraft(null); setShowMap(navigator.onLine); setShowMore({ restaurant: false, activity: false })
       setResults({ key: contextKey, result })
       if (!transactional) storeObservedCandidates(result, place)
-      setMessage(result.places.length ? `${result.places.length} lieux nommés trouvés dans un rayon de 2,5 km. Données observées le ${new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(result.observedAt))}.` : 'Aucun lieu nommé avec ces catégories OSM dans ce rayon. Cela ne signifie pas qu’il n’existe aucun lieu sur place.')
+      const sourceDate = result.osmTimestamp && Number.isFinite(Date.parse(result.osmTimestamp))
+        ? ` du ${new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(result.osmTimestamp))}` : ''
+      setMessage(result.places.length
+        ? `${result.places.length} ${result.places.length === 1 ? 'repère' : 'repères'} dans un rayon de 2,5 km · ${result.online ? 'Overpass' : 'guide OpenStreetMap'}${sourceDate}.`
+        : 'Aucun repère trouvé dans ce rayon. Vous pouvez ajouter les vôtres sur la carte.')
     } catch (error) {
       if (!stillCurrent(request, active.signal)) return
       const kind = error instanceof ProviderError ? error.kind : undefined
@@ -208,12 +216,17 @@ function EditableStay({ selection, destination, transactional, onSave }: Props) 
     <div className="stay-heading"><p className="eyebrow">03 · Explorer et composer</p><h2 id="stay-title">Des repères pour le voyage en famille.</h2>
       <p>Choisissez une étape puis explorez sa carte et ses lieux. Vos envies et journées restent séparées par centre choisi.</p>
       <p><strong>Les lieux et distances ne valident ni un trajet, ni la sécurité, ni l’adaptation aux enfants.</strong> Vérifiez chaque choix auprès des sources locales.</p>
-      <details className="stay-limits"><summary>Limites, données et vie privée</summary><p>Prototype local pensé pour un séjour aux Philippines. Les données OSM communautaires peuvent être incomplètes ou obsolètes ; la proximité n’est pas un classement de qualité. Aucune géolocalisation automatique, date ou note personnelle n’est envoyée. Une distance à vol d’oiseau ne signifie pas qu’un trajet est accessible : routes, marche, ferry et liaisons entre îles ne sont pas vérifiés et restent à confirmer auprès des opérateurs. Les catégories OSM ne certifient jamais la sécurité ni l’adaptation d’un lieu aux enfants.</p></details></div>
+      <details className="stay-limits"><summary>Limites, données et vie privée</summary><p>Guide des Visayas, aux Philippines. Les données OSM communautaires peuvent être incomplètes ou obsolètes ; la proximité n’est pas un classement de qualité. Aucune géolocalisation automatique, date ou note personnelle n’est envoyée. Une distance à vol d’oiseau ne signifie pas qu’un trajet est accessible : routes, marche, ferry et liaisons entre îles ne sont pas vérifiés et restent à confirmer auprès des opérateurs. Les catégories OSM ne certifient jamais la sécurité ni l’adaptation d’un lieu aux enfants.</p></details></div>
+    {showGuide && <section className="stay-guide" aria-label="Guide des Visayas">
+      <h3>Autour de nos cinq bases</h3>
+      <p>Choisissez une base pour consulter les adresses du guide, même sans réseau. Les distances partent du centre indiqué, pas de votre hôtel.</p>
+      <div>{guideCentres.map(place => <button key={place.sourceId} type="button" className="button button-outline" disabled={busy || writing} aria-pressed={anchor?.name === place.name && anchor.latitude === place.latitude && anchor.longitude === place.longitude} onClick={() => { setGeocodes([]); void explore(place) }}>{place.name}</button>)}</div>
+    </section>}
     <form className="stay-search" onSubmit={searchDestination}>
       <label>Ville ou étape à explorer<input value={query} onChange={event => setQuery(event.target.value)} maxLength={120} required placeholder="Ex. Cebu City, Philippines" /></label>
       <button className="button" disabled={busy || writing || !query.trim()}>{busy ? 'Recherche…' : 'Rechercher une destination'}</button>
     </form>
-    <p className="stay-privacy">Au clic, le nom de destination est transmis à OpenStreetMap Nominatim. Aucune géolocalisation automatique, date ou note personnelle n’est envoyée.</p>
+    <p className="stay-privacy">La recherche par nom nécessite Internet et transmet votre saisie à OpenStreetMap Nominatim. Hors du guide des Visayas, « Explorer autour » transmet les coordonnées du centre à Overpass. Aucune géolocalisation automatique, date ou note personnelle n’est envoyée.</p>
     {geocodes.length > 0 && <fieldset className="stay-geocodes"><legend>Quel lieu voulez-vous comme centre ?</legend>{geocodes.map(place => <div className="stay-geocode" key={place.sourceId}><label><input type="radio" name="stay-geocode" checked={chosen?.sourceId === place.sourceId} onChange={() => setChosen(place)} /><span><strong>{place.name}</strong><small>{place.label}</small></span></label><button className="text-button" disabled={busy} onClick={() => void explore(place)}>{busy && chosen?.sourceId === place.sourceId ? 'Recherche…' : 'Explorer autour'}</button></div>)}</fieldset>}
     {transactional && stayContexts.some(item => item.key !== centreKey) && <details className="stay-limits" open><summary>Autres centres enregistrés</summary><ul>{stayContexts.filter(item => item.key !== centreKey).map(item => <li key={item.key}><button className="text-button" disabled={busy || writing} onClick={() => void openSavedCentre(item.stay)}>Ouvrir le centre enregistré {item.stay.anchor.name}</button></li>)}</ul></details>}
     {message && <p className="stay-message" role="status" aria-live="polite">{message}</p>}
@@ -227,7 +240,7 @@ function EditableStay({ selection, destination, transactional, onSave }: Props) 
           const items = resultsByCategory(category)
           const expanded = showMore[category]
           const shown = items.slice(0, expanded ? 10 : 5)
-          return <section className="stay-category" key={category}><h4>{category === 'restaurant' ? 'Restaurants' : 'Activités et repères'} <small>({items.length} noms retournés)</small></h4>
+          return <section className="stay-category" key={category}><h4>{category === 'restaurant' ? 'Restaurants' : 'Activités et repères'} <small>({items.length} {items.length === 1 ? 'nom retourné' : 'noms retournés'})</small></h4>
             {shown.length ? <ul>{shown.map(place => <li key={place.id} data-stay-place={place.id} className={highlightedPlaceId === place.id ? 'stay-place-highlighted' : undefined}><div><strong>{place.name}</strong><small>{selectedIds.has(place.id) ? 'Dans vos envies' : 'À découvrir'} · {haversineKm(anchor, place).toFixed(1)} km à vol d’oiseau · distance droite, pas un trajet</small><a href={place.sourceUrl} target="_blank" rel="noreferrer">Source OpenStreetMap ↗</a></div><button className={selectedIds.has(place.id) ? 'button button-light' : 'text-button'} aria-pressed={selectedIds.has(place.id)} onClick={() => void toggleWish(place)}>{selectedIds.has(place.id) ? 'Gardé · retirer' : 'Garder'}</button></li>)}</ul> : <p>Aucun nom de cette catégorie dans cette réponse OSM. Ce n’est pas une preuve qu’il n’existe aucun lieu.</p>}
             {items.length > 5 && <button className="text-button" onClick={() => setShowMore(old => ({ ...old, [category]: !old[category] }))}>{expanded ? 'Voir moins' : `Voir jusqu’à ${Math.min(10, items.length)}`}</button>}
           </section>
@@ -244,6 +257,6 @@ function EditableStay({ selection, destination, transactional, onSave }: Props) 
         {!proposal && stay?.days.length ? <p className="stay-saved-note">Votre organisation enregistrée se garde même lorsque vous changez de voyage.</p> : null}
       </section>
     </>}
-    <p className="stay-footer">Fournisseurs : Nominatim pour le centre, Overpass pour les noms OSM, Leaflet et tuiles OpenStreetMap. Les services publics sont sans garantie de disponibilité. Rien n’est envoyé aux fournisseurs sans action explicite.</p>
+    <p className="stay-footer">Guide : © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">contributeurs OpenStreetMap</a> · extrait <a href="https://download.geofabrik.de/asia/philippines.html">Geofabrik</a> · <a href="/assets/visayas/places.json" download>Base locale (ODbL 1.0)</a>. Fond de carte en ligne uniquement.</p>
   </section>
 }

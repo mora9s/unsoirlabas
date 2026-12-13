@@ -10,6 +10,9 @@ import { readUnsavedChapter, writeUnsavedChapter, discardUnsavedChapter } from '
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 import './daily-plan.css'
+import './family-guide.css'
+import { familyGuide } from '../family-guide'
+import type { FamilyState } from '../family-store'
 import OfflineAccess from './OfflineAccess'
 
 function QuickMemory({tripId,date,stopId,open}: {tripId:string;date:string;stopId:string;open:(id:string)=>void}) {
@@ -74,8 +77,8 @@ export default function Today({id,plan,open, readOnly = false}: {id:string;plan:
   return <TodayPanel trip={stored.trips.find(t=>t.id===id)} error={stored.error} plan={plan} open={open} id={id} readOnly={readOnly} />
 }
 
-export function TodayPanel({ id, trip, plan, open, error, capture, initialDate = '', readOnly = false }: {
-  initialDate?: string;
+export function TodayPanel({ id, family, trip, plan, open, error, capture, initialDate = '', readOnly = false }: {
+  initialDate?: string; family?: FamilyState;
   id: string; trip?: UpcomingTrip; plan: () => void; open: (chapterId: string) => void; error?: string;
   capture?: (date: string, stops: PlanStop[]) => ReactNode; readOnly?: boolean;
 }) {
@@ -83,29 +86,40 @@ export function TodayPanel({ id, trip, plan, open, error, capture, initialDate =
   const [chosenDate,setChosenDate] = useState(initialDate)
   const [stopId,setStopId] = useState('')
 
-  const date=chosenDate || calendarDate(now)
+  const today = family ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Manila' }).format(now) : calendarDate(now)
+  const date=chosenDate || today
+  const guide = familyGuide(date, family)
   const stops=(trip?.plan?.stops ?? []).filter(s=>s.date===date).sort((a,b)=>(a.time || '99:99').localeCompare(b.time || '99:99'))
   const selected=stops.find(s=>s.id===stopId)?.id ?? stops[0]?.id ?? ''
-  const clock=`${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`
-  const next=stops.find(s=>s.time && (date!==calendarDate(now) || s.time>=clock))
+  const clock=family ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' }).format(now) : `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`
+  const next=stops.find(s=>s.time && (date!==today || s.time>=clock))
   useEffect(()=>{
     const timer=setInterval(()=>setNow(new Date()),30000)
     return ()=>clearInterval(timer)
   },[])
   return <section className="today-page page-width daily-plan">
     <button className="text-button" onClick={plan}>← Préparer le voyage</button>
-    <p className="eyebrow">Votre compagnon de route</p><h1>{date===calendarDate(now) ? 'Aujourd’hui' : 'Votre journée'}{trip ? ` · ${trip.destination}` : ''}</h1>
+    <p className="eyebrow">Votre compagnon de route</p><h1>{date===today ? 'Aujourd’hui' : 'Votre journée'}{trip ? ` · ${trip.destination}` : ''}</h1>
     {error && <p role="alert">{error}</p>}
     {!trip && <p>Ce voyage est introuvable sur cet appareil.</p>}
     {(trip || capture) && <>
       {trip && <><OfflineAccess />{!readOnly && <a className="button today-capture" href="#quick-memory" onClick={e=>{e.preventDefault();document.getElementById('quick-memory')?.scrollIntoView({behavior:'instant'});document.querySelector<HTMLTextAreaElement>('.quick-memory textarea')?.focus({preventScroll:true})}}>＋ Ajouter un souvenir</a>}</>}
       <label className="today-date">Journée affichée<input type="date" value={date} onChange={event=>{setChosenDate(event.target.value);setStopId('')}} /></label>
       {chosenDate && <button className="text-button" onClick={()=>{setChosenDate('');setStopId('')}}>Revenir à aujourd’hui</button>}
-      <p className="local-note">Dates et heures selon l’horloge de votre appareil. Les horaires sont ceux que vous avez saisis.</p>
-      {next && <p className="today-next">{date===calendarDate(now) ? 'À venir' : 'Premier rendez-vous'} : <strong>{next.time} · {next.place}</strong></p>}
-      {!stops.length && <p>{readOnly ? 'Aucune étape prévue ce jour.' : 'Aucune étape prévue ce jour. Vous pouvez garder un souvenir ou compléter le programme.'}</p>}
+      <p className="local-note">{family ? 'Journée aux Philippines (heure de Manille).' : 'Dates et heures selon l’horloge de votre appareil.'} Les horaires sont ceux que vous avez saisis.</p>
+      {next && <p className="today-next">{date===today ? 'À venir' : 'Premier rendez-vous'} : <strong>{next.time} · {next.place}</strong></p>}
+      {guide && <section className="family-day-card">
+        <p className="eyebrow">{guide.stage.name} · {guide.planB ? 'Plan B retenu' : 'Programme proposé'}</p>
+        <strong>{guide.planB ? guide.day.alternative : guide.day.title}</strong>
+        {!guide.planB && <details><summary>Matin, après-midi et soirée</summary>
+          <p>{guide.day.morning}</p><p>{guide.day.afternoon}</p><p>{guide.day.evening}</p>
+          <p><b>Plan B · </b>{guide.day.alternative}</p></details>}
+        {guide.note && <p>{guide.note}</p>}
+        <a className="text-button" href="#philippines">Adapter le programme familial →</a>
+      </section>}
+      {!stops.length && !guide && <p>{readOnly ? 'Aucune étape prévue ce jour.' : 'Aucune étape prévue ce jour. Vous pouvez garder un souvenir ou compléter le programme.'}</p>}
       <div className="daily-columns">{stops.map(stop=><article className="daily-stop" key={stop.id}>
-        <p className="eyebrow">{stop.time || 'Horaire libre'}{stop.kind==='stay' ? ' · Hébergement' : ''}</p><h2>{stop.place}</h2>
+        <p className="eyebrow">{stop.time || 'Horaire libre'}{stop.kind==='stay' ? (guide && stop.id === `base-${guide.stage.id}` ? ' · Base envisagée' : ' · Hébergement') : ''}</p><h2>{stop.place}</h2>
         {stop.transport && <p>Arrivée : {transportModes[stop.transport]}</p>}
         {stop.address && <p>{stop.address}</p>}{stop.booking && <p>Réservation : {stop.booking}</p>}{stop.notes && <p style={{whiteSpace:'pre-wrap'}}>{stop.notes}</p>}
         {(stop.point || stop.address?.trim()) && <a className="text-button" target="_blank" rel="noopener noreferrer" href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(stop.address?.trim() || `${stop.point!.lat},${stop.point!.lon}`)}`}>Ouvrir l’itinéraire ↗</a>}

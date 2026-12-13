@@ -1,0 +1,10 @@
+.family-day-card, .stay-guide { margin: 18px 0; padding: clamp(16px,3vw,26px); background:#e9f1ea; color:#204842; border-radius:18px; line-height:1.55; overflow-wrap:anywhere; }
+.family-day-card strong,.stay-guide h3 { display:block; font:400 clamp(22px,3vw,32px)/1.2 var(--serif); margin:6px 0 12px; }
+.family-day-card p { white-space:pre-wrap; }
+.family-day-card .text-button,.family-day-card summary,.stay-guide .button { min-height:44px; cursor:pointer; }
+.family-day-card .text-button { display:flex; align-items:center; }
+.stay-guide > div { display:flex; flex-wrap:wrap; gap:8px; }
+.stay-guide .button { flex:1 1 124px; padding:10px 12px; }
+.stay-guide .button[aria-pressed=true] { color:white; background:#204842; }
+.workspace-heading .family-day-card .button { white-space:normal; height:auto; line-height:1.4; max-width:100%; }
+.route-pin.guide-pin span { background:#91623e; }

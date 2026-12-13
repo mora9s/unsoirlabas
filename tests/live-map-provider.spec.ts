@@ -7,11 +7,13 @@ const outputDirectory = join(process.cwd(), 'evidence/map-stay')
 
 test.skip(!process.env.LIVE_MAP_PROVIDER_SMOKE, 'Run explicitly: LIVE_MAP_PROVIDER_SMOKE=1 npm run test:acceptance -- --grep "live provider Philippines"')
 
-test('live provider Philippines — explicit Nominatim geocode and bounded Overpass search', async ({ page }) => {
+test('live provider Philippines — Nominatim, real regional extract and tiles', async ({ page }) => {
   await page.addInitScript(({ trip }) => localStorage.setItem('un-soir-la-bas-upcoming-v1', JSON.stringify([trip])), { trip })
   await page.goto('/#plan/philippines-probe')
   await mkdir(outputDirectory, { recursive: true })
   const observations: unknown[] = []
+  const external: string[] = []
+  page.on('request', request => { if (new URL(request.url()).hostname.includes('overpass')) external.push(request.url()) })
   for (const query of ['Cebu City, Philippines', 'Panglao, Bohol, Philippines']) {
     await page.getByLabel('Ville ou étape à explorer').fill(query)
     await page.getByRole('button', { name: 'Rechercher une destination' }).click()
@@ -22,11 +24,16 @@ test('live provider Philippines — explicit Nominatim geocode and bounded Overp
     const list = page.locator('.stay-results')
     await expect(list).toBeVisible({ timeout: 45_000 })
     const error = await page.locator('.stay-message').textContent()
+    await expect(list.locator('a[href^="https://www.openstreetmap.org/"]').first()).toBeVisible()
+    expect(external).toEqual([])
     const countsText = await page.locator('.stay-category h4').allTextContents()
     const resultCache = await page.evaluate(() => {
       const raw = localStorage.getItem('un-soir-la-bas-osm-cache-v1')
       return raw ? JSON.parse(raw).at(-1) : null
     })
+    expect(resultCache.places.length).toBeGreaterThan(0)
+    expect(resultCache.places.length).toBeLessThanOrEqual(120)
+    expect(Date.parse(resultCache.osmTimestamp)).toBeGreaterThan(0)
     observations.push({ query, message: error, categories: countsText, observedAt: resultCache?.observedAt, osmTimestamp: resultCache?.osmTimestamp, totalReturned: resultCache?.places?.length ?? 0,
       samples: resultCache?.places?.slice(0, 10).map((place: { name: string; category: string; sourceId: string }) => ({ name: place.name, category: place.category, sourceId: place.sourceId })) ?? [] })
     await page.screenshot({ path: join(outputDirectory, query.startsWith('Cebu') ? 'live-cebu.png' : 'live-panglao.png'), fullPage: true })

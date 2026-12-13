@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import './route-builder.css'
+import { familyGuide, guideDates } from '../family-guide'
+import type { FamilyState } from '../family-store'
 import { mergeStopUpdate } from '../plan-updates'
 import { createId } from '../id'
 import { transportModes } from '../upcoming-trips'
@@ -20,18 +22,21 @@ function dayLabel(departure: string, date: string) {
   return `J${offset + 1} · ${dayFormat.format(new Date(date))}`
 }
 
-type Props = { departure: string; canTellDay?: boolean; readOnly?: boolean; tripId?: string; stops: PlanStop[]; chapters: Draft[];
+type Props = { family?: FamilyState; departure: string; canTellDay?: boolean; readOnly?: boolean; tripId?: string; stops: PlanStop[]; chapters: Draft[];
   save: (update: (stops: PlanStop[]) => PlanStop[], onError: (message: string) => void) => Promise<boolean>;
   removeStop?: (opening: PlanStop, shown: PlanStop[]) => Promise<() => Promise<void>>;
 }
 
-export default function RouteBuilder({ departure, canTellDay, stops, chapters, save, tripId, removeStop, readOnly = false }: Props) {
+export default function RouteBuilder({ family, departure, canTellDay, stops, chapters, save, tripId, removeStop, readOnly = false }: Props) {
   const target = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const layer = useRef<L.LayerGroup | null>(null)
   const tiles = useRef<L.TileLayer | null>(null)
   const selectRef = useRef<(id: string) => void>(() => {})
   const [day, setDay] = useState('*')
+  const guide = familyGuide(day, family)
+  const guideStage = guide?.stage
+  const dates = [...new Set([...(family ? guideDates : []), ...stops.flatMap(s=>s.date?[s.date]:[])])].sort()
   const visible = stops.filter(stop => day === '*' || (stop.date ?? '') === day)
   const [selected, setSelected] = useState<string | null>(null)
   const openingStop = useRef<PlanStop | null>(null)
@@ -51,7 +56,11 @@ export default function RouteBuilder({ departure, canTellDay, stops, chapters, s
   const chosenIndex = stops.findIndex(s => s.id === selected)
   const first = selected ? chosenIndex === 0 : stops.length === 0
   const longitudeOrigin = routeLongitudeOrigin(visible.flatMap(stop => stop.point ? [stop.point.lon] : []))
-  function fit(points = visible) {
+  function fit(points = visible, context = guide) {
+    if (context && !points.some(stop => stop.point)) {
+      map.current?.setView([context.stage.lat, context.stage.lon], 12, { animate: false })
+      return
+    }
     const located = points.filter(s => s.point)
     if (!located.length) { map.current?.setView([25, 20], 2, { animate: false }); return }
     const origin = routeLongitudeOrigin(located.map(stop => stop.point!.lon))
@@ -107,8 +116,15 @@ export default function RouteBuilder({ departure, canTellDay, stops, chapters, s
         L.polyline([[previous.lat, start], [stop.point.lat, lon]], { color: '#26666a', weight: 2, dashArray: '5 8', interactive: false }).addTo(group)
       }
     })
+    if (guideStage && !stops.some(stop => stop.date === day && stop.point)) {
+      const { lat, lon, name } = guideStage
+      const label = `Zone indicative · ${name}`
+      const pin = L.marker([lat, lon], { title: label, alt: label, icon: L.divIcon({ className: 'route-pin guide-pin', html: '<span>≈</span>', iconSize: [32,32] }) })
+      const tooltip = document.createElement('span'); tooltip.textContent = label
+      pin.addTo(group).bindTooltip(tooltip)
+    }
     if (!selected && point) marker(point, '+', 'Nouvelle position')
-  }, [stops, selected, point, longitudeOrigin, day, pending, readOnly])
+  }, [stops, selected, point, longitudeOrigin, day, pending, readOnly, guideStage])
   async function search() {
     if (inFlight.current) return
     request.current?.abort(); const controller = new AbortController(); request.current = controller
@@ -173,8 +189,15 @@ export default function RouteBuilder({ departure, canTellDay, stops, chapters, s
   }
   return <section className="route-builder" aria-label="Construire le parcours sur la carte">
     <div className="route-builder-heading"><div><p className="eyebrow">Le parcours</p><h2>Une escale, puis la suivante.</h2></div><button className="text-button" onClick={() => fit()}>{day==='*'?'Tout voir sur la carte':'Cadrer cette journée'}</button></div>
-    <label className="route-day-filter">Journée sur la carte<select value={day} disabled={pending} onChange={event => { if (inFlight.current) return; const value=event.target.value;setDay(value);reset();setFields({...blank(),date:value==='*'?'':value});fit(stops.filter(s=>value==='*'||(s.date??'')===value)) }}><option value="*">Tout le voyage</option>{[...new Set(stops.flatMap(s=>s.date?[s.date]:[]))].sort().map(date=><option key={date} value={date}>{dayLabel(departure, date)}</option>)}<option value="">À programmer</option></select></label>
-    {canTellDay && tripId && !pending && !readOnly && day && day !== '*' && visible.length > 0 &&
+    <label className="route-day-filter">Journée sur la carte<select value={day} disabled={pending} onChange={event => { if (inFlight.current) return; const value=event.target.value;setDay(value);reset();setFields({...blank(),date:value==='*'?'':value});fit(stops.filter(s=>value==='*'||(s.date??'')===value), familyGuide(value, family)) }}><option value="*">Tout le voyage</option>{dates.map(date=><option key={date} value={date}>{dayLabel(departure, date)}</option>)}<option value="">À programmer</option></select></label>
+    {guide && <aside className="family-day-card">
+      <p className="eyebrow">{guide.stage.name} · {guide.planB ? 'Plan B' : 'Programme proposé'}</p>
+      <strong>{guide.planB ? guide.day.alternative : guide.day.title}</strong>
+      {guide.note && <p>{guide.note}</p>}
+      {!visible.some(stop => stop.point) && <small>≈ Zone indicative de la base, pas une étape ajoutée au parcours.</small>}
+      <a className="text-button" href="#stay-title" onClick={event => { event.preventDefault(); document.getElementById('stay-title')?.scrollIntoView() }}>Explorer les environs ↓</a>
+    </aside>}
+    {canTellDay && tripId && !pending && !readOnly && day && day !== '*' && (visible.length > 0 || guide) &&
       <a className="text-button" href={`#today/${encodeURIComponent(tripId)}/${day}`}>Raconter cette journée</a>}
     <p className="route-map-note">{visible.length} étape(s) affichée(s). Les numéros et l’ordre du voyage sont conservés.</p>
     <div className="route-builder-grid"><div className="route-map-column">

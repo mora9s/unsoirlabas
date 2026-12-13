@@ -92,12 +92,16 @@ function base64Bytes(source: string): Uint8Array {
   return Uint8Array.from(binary, char => char.charCodeAt(0))
 }
 
-export async function imagePayload(media: Media): Promise<ImagePayload> {
-  const response = await fetch(media.src)
-  if (!response.ok) throw new Error(`Impossible de lire la photo « ${media.name} » sur cet appareil.`)
-  const blob = await response.blob()
-  const bitmap = await createImageBitmap(blob)
+export async function imagePayload(media: Media, blobs?: ReadonlyMap<string, Blob>): Promise<ImagePayload> {
+  // The workspace snapshot owns the bytes; never fetch an IDB reference or
+  // resolve a workspace image through the old journal's database.
+  const blob = blobs ? blobs.get(media.storageRef ?? '') : await fetch(media.src).then(response => response.ok ? response.blob() : undefined)
+  if (!blob) throw new Error(`Impossible de lire la photo « ${media.name} » sur cet appareil.`)
+  const url = URL.createObjectURL(blob)
   try {
+    const bitmap = new Image()
+    bitmap.src = url
+    await bitmap.decode()
     const scale = Math.min(1, 1500 / Math.max(bitmap.width, bitmap.height))
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(bitmap.width * scale))
@@ -108,7 +112,7 @@ export async function imagePayload(media: Media): Promise<ImagePayload> {
     context.fillRect(0, 0, canvas.width, canvas.height)
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
     return { bytes: base64Bytes(canvas.toDataURL('image/jpeg', 0.86)), width: canvas.width, height: canvas.height }
-  } finally { bitmap.close() }
+  } finally { URL.revokeObjectURL(url) }
 }
 
 export function createBookPdf(options: BookOptions): Uint8Array {

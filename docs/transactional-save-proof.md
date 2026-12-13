@@ -1,6 +1,26 @@
 # Compagnon de voyage — validation locale
 
-## Candidat du 13 décembre 2026 · `feat/companion-recovery`
+## Compagnon Philippines · utilisation locale
+
+Dans la variante publique construite localement, ouvrir **l’espace local**. À la première visite, choisir entre un carnet vide et l’import des deux fichiers. Avant un transfert, terminer les brouillons dans l’ancienne version, fermer les autres onglets après enregistrement et conserver les deux originaux en lieu sûr. Les écritures dans un ancien onglet ne sont ni interdites ni automatiquement synchronisées. Une copie divergente peut être gardée séparément.
+
+1. Préparation familiale → Notre carnet → Carte : choisir J1 à J21. Les bases indicatives ne sont ni des hôtels réservés ni de nouvelles étapes. Le plan B et la note suivent la date choisie. « Aujourd’hui » utilise Manille pour ce voyage.
+2. Sauvegardes et hors connexion → Télécharger. Attendre la confirmation avant de fermer. Le programme, les souvenirs et les repères des cinq bases se consultent sans réseau, pas le fond de carte. L’effacement des données du navigateur peut supprimer le carnet : conserver le ZIP et le JSON hors de cet appareil.
+3. Raconter cette journée → Garder ce souvenir → Carnet → Composer mon livre PDF. Le PDF illustre le récit ; il ne remplace pas la sauvegarde. Les photos sont lues dans la copie locale ouverte pour le livre.
+
+### Données du guide
+
+[Extrait Philippines Geofabrik](https://download.geofabrik.de/asia/philippines/philippines-261212.osm.pbf), état OSM du 12 décembre 2026 à 21:21:21 UTC. SHA-256 du PBF : `9ceabfc3606bbb5fccac6fa0cda982744e7408490d79c4456a5a0e661b14904a`. Depuis la racine : `uv run --with osmium==4.4.0 scripts/visayas-guide.py /chemin/philippines-261212.osm.pbf`. Le JSON servi et téléchargeable dans le guide est une base dérivée, © [contributeurs OpenStreetMap](https://www.openstreetmap.org/copyright), sous [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Le script extrait les nœuds et chemins nommés (restaurants, attractions et points de vue), centre les chemins sur leur emprise et conserve les éléments dans les limites régionales. Pas de tuiles téléchargées en masse.
+
+1 868 identifiants OSM distincts. Rayon indicatif de 2,5 km, au plus 60 résultats par catégorie. Ni horaires, ni accès routier, ni classement de qualité. La recherche par nom passe par Nominatim ; dans la région les repères sont filtrés localement. Hors région, le clic d’exploration utilise Overpass : parcours couvert par simulation uniquement. La panne antérieure d’Overpass n’est pas déclarée résolue.
+
+### Contrôles complémentaires
+
+- Deux géocodages réels sur le build normal : Cebu City (62 repères dans l’extrait), Panglao (8). Tuiles OSM réelles contrôlées séparément. Pas de requête Overpass pour ces deux recherches.
+- `tests/transactional-proof/origin-boundary.check.ts` : création protégée contre un autre onglet, réouverture hors ligne, 21 dates, cinq bases, envie gardée, récit libre avec photo, livre PDF et restauration des deux fichiers dans un navigateur vierge. Cas séparé : à 17:10 UTC le 17 février, la journée affichée est le 18 à Manille, avec le plan B et la note après rechargement. Photo de test : [Basdako Beach Moalboal](https://commons.wikimedia.org/?curid=25531772), George Parrilla, [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/), miniature réencodée.
+- Contrôles Chrome sur ordinateur avec fenêtres mobiles, pas une validation physique en mode avion. Pas de remplacement de l’origine historique ni de synchronisation.
+
+## Jalon précédent · `64f4aad` · 13 décembre 2026
 
 La partie ci-dessous intitulée « Preuve locale » est un historique de développement. Le candidat actuel fait coexister la consultation du programme précédent et un espace de travail local IndexedDB (`/espace-local/` dans la variante publique). L’utilisateur choisit sa paire ZIP + JSON et confirme le transfert. Une modification ultérieure dans un ancien onglet ne suit pas automatiquement. Une copie divergente peut être conservée séparément ; ce n’est ni une synchronisation ni une sauvegarde dans le cloud. Les brouillons non enregistrés ne font pas partie du transfert.
 

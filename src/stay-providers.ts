@@ -2,14 +2,14 @@ import { haversineKm, safeSourceUrl } from './stay-composer'
 import type { GeoPoint, StayPlace } from './stay-composer'
 
 export const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search'
-export const OVERPASS_ENDPOINT = 'https://overpass-api.de/api/interpreter'
+export const GUIDE_PATH = '/assets/visayas/places.json'
 export const MAX_SEARCH_RADIUS_METERS = 2500
 export const OBSERVED_KEY = 'un-soir-la-bas-osm-cache-v1'
 const GEOCODE_CACHE_KEY = 'un-soir-la-bas-geocode-cache-v1'
 const NOMINATIM_RATE_KEY = 'un-soir-la-bas-nominatim-last-request-v1'
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000
 export type GeocodedPlace = GeoPoint & { name: string; label: string; sourceId: string; sourceUrl?: string }
-export type PoiSearchResult = { places: StayPlace[]; observedAt: string; osmTimestamp?: string }
+export type PoiSearchResult = { places: StayPlace[]; observedAt: string; osmTimestamp?: string; online?: boolean }
 export type ProviderErrorKind = 'unavailable' | 'rate-limited' | 'invalid-response'
 export class ProviderError extends Error {
   kind: ProviderErrorKind
@@ -116,7 +116,8 @@ export function readObservedCandidates(anchor: GeocodedPlace): PoiSearchResult |
   return undefined
 }
 
-export async function searchNearby(anchor: GeocodedPlace, signal?: AbortSignal, endpoint = OVERPASS_ENDPOINT): Promise<PoiSearchResult> {
+const OVERPASS_ENDPOINT = 'https://overpass-api.de/api/interpreter'
+async function searchOnline(anchor: GeocodedPlace, signal?: AbortSignal, endpoint = OVERPASS_ENDPOINT): Promise<PoiSearchResult> {
   const lat = anchor.latitude.toFixed(6), lon = anchor.longitude.toFixed(6), radius = MAX_SEARCH_RADIUS_METERS
   // Separate bounded outputs prevent restaurant-heavy cities from starving
   // activities; named objects only, still a sample rather than an inventory.
@@ -159,6 +160,52 @@ export async function searchNearby(anchor: GeocodedPlace, signal?: AbortSignal, 
   }
   places.sort((a, b) => haversineKm(anchor, a) - haversineKm(anchor, b) || a.name.localeCompare(b.name, 'fr'))
   return { places, observedAt: new Date().toISOString(), osmTimestamp: typeof (payload as Record<string, unknown>).osm3s === 'object' && (payload as { osm3s?: { timestamp_osm_base?: unknown } }).osm3s?.timestamp_osm_base ? String((payload as { osm3s: { timestamp_osm_base: unknown } }).osm3s.timestamp_osm_base) : undefined }
+}
+
+// Inside the regional extract no coordinates leave the device
+// to look up nearby places and neither topic can exhaust the other's quota.
+export async function searchNearby(anchor: GeocodedPlace, signal?: AbortSignal): Promise<PoiSearchResult> {
+  const { latitude: lat, longitude: lon } = anchor
+  // Do not let a malformed download silently switch the user to a remote API.
+  if (lat < 8.9 || lat > 10.55 || lon < 123.1 || lon > 124.55) {
+    return { ...await searchOnline(anchor, signal), online: true }
+  }
+  const invalid = () => new ProviderError('invalid-response', 'Le guide des Visayas est illisible. Actualisez la copie hors connexion.')
+  const timeout = AbortSignal.timeout(15000)
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+  let payload: unknown
+  try {
+    const response = await fetch(GUIDE_PATH, { signal: combined })
+    if (!response.ok) throw new ProviderError('unavailable', `Guide indisponible (HTTP ${response.status}).`)
+    payload = await response.json()
+  } catch (error) {
+    if (signal?.aborted || error instanceof ProviderError) throw error
+    if (error instanceof SyntaxError) throw invalid()
+    throw new ProviderError('unavailable', 'Le guide n’est pas disponible. Téléchargez le voyage avant de partir hors connexion.')
+  }
+  if (!payload || typeof payload !== 'object') throw invalid()
+  const { timestamp, places: rows, bounds } = payload as Record<string, unknown>
+  if (!Array.isArray(rows) || !rows.length || !Array.isArray(bounds) || bounds.length !== 4 || !bounds.every(Number.isFinite) ||
+    typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp))) throw invalid()
+  if (lat < bounds[0] || lat > bounds[2] || lon < bounds[1] || lon > bounds[3]) throw invalid()
+  const places: StayPlace[] = []
+  const seen = new Set<string>()
+  for (const row of rows) {
+    if (!Array.isArray(row)) throw invalid()
+    const [type, identifier, latitude, longitude, category, name] = row
+    if ((type !== 'node' && type !== 'way') || !Number.isSafeInteger(identifier) || identifier <= 0 ||
+      !Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180 ||
+      (category !== 'restaurant' && category !== 'activity') || typeof name !== 'string' || !name.trim() || name.length > 160) throw invalid()
+    if (haversineKm(anchor, { latitude, longitude }) * 1000 > MAX_SEARCH_RADIUS_METERS) continue
+    const key = `${type}/${identifier}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const sourceUrl = safeSourceUrl(`https://www.openstreetmap.org/${key}`)
+    places.push({ id: `osm:${key}`, sourceId: key, name, category, latitude, longitude, source: 'osm', ...(sourceUrl ? { sourceUrl } : {}) })
+  }
+  places.sort((a, b) => haversineKm(anchor, a) - haversineKm(anchor, b) || a.name.localeCompare(b.name, 'fr'))
+  const counts = { activity: 0, restaurant: 0 }
+  return { places: places.filter(item => ++counts[item.category] <= 60), observedAt: new Date().toISOString(), osmTimestamp: timestamp }
 }
 
 export function storeObservedCandidates(result: PoiSearchResult, anchor: GeocodedPlace) {

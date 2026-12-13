@@ -719,11 +719,11 @@ async function mockStayProviders(page: Page, wait?: Promise<void>, fail = false)
     const point = new URL(route.request().url()).searchParams.get('q')?.includes('Panglao') ? centrePanglao : centreCebu
     return route.fulfill({ json: [{ osm_type: 'node', osm_id: 100, name: point.name, display_name: point.name, lat: String(point.latitude), lon: String(point.longitude) }] })
   })
-  await page.route('https://overpass-api.de/api/interpreter', async route => {
+  await page.route('**/assets/visayas/places.json', async route => {
     await wait
     if (fail) return route.fulfill({ status: 504, body: 'indisponible' })
-    const point = route.request().postData()?.includes(String(centrePanglao.longitude)) ? centrePanglao : centreCebu
-    return route.fulfill({ json: { elements: [{ type: 'node', id: 200, lat: point.latitude, lon: point.longitude, tags: { tourism: 'attraction', name: `Repère OSM ${point.name}` } }] } })
+    return route.fulfill({ json: { timestamp: '2026-10-04T12:09:43Z', bounds: [8.9,123.1,10.55,124.55],
+      places: [centreCebu, centrePanglao].map((point,i) => ['node',200+i,point.latitude,point.longitude,'activity', `Repère OSM ${point.name}`]) } })
   })
   await page.route('https://tile.openstreetmap.org/**', route => route.abort())
 }
@@ -777,7 +777,7 @@ test('séjour transactionnel : une recherche différée ne remplace pas un centr
   const rival = await context.newPage()
   await rival.goto('/#plan/alpha')
   await expect(rival.getByRole('heading', { name: /Cebu synthétique.*centre choisi/ })).toBeVisible()
-  const requested = page.waitForRequest('https://overpass-api.de/api/interpreter')
+  const requested = page.waitForRequest('**/assets/visayas/places.json')
   await exploreStay(page, centrePanglao.name)
   await requested
   try {
