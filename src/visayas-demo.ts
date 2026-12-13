@@ -1,4 +1,5 @@
 import { withMediaDurabilityLock, persistDraftMediaUnlocked, storedDraft } from './media-store'
+import { assertLegacyProgramWritable } from './legacy-consultation'
 import { visayasDays } from './visayas-days'
 import credits from '../public/assets/visayas/credits.json'
 import type { UpcomingTrip, PlanStop, TransportMode } from './upcoming-trips'
@@ -42,6 +43,7 @@ async function localPhoto(key:string):Promise<string>{
   })}finally{URL.revokeObjectURL(url)}
 }
 export async function installVisayas(departure:string):Promise<string>{
+  assertLegacyProgramWritable()
   if(!/^\d{4}-\d{2}-\d{2}$/.test(departure))throw new Error('Choisissez une date de départ valide.')
   const images=Object.fromEntries(await Promise.all(Object.keys(credits).map(async key=>[key,await localPhoto(key)])))
   return withMediaDurabilityLock(async () => {

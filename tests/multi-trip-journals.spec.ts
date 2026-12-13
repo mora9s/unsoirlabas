@@ -260,7 +260,7 @@ test('un stockage de carnets corrompu est conservé et empêche un faux succès'
   await page.getByLabel('Votre récit, à votre façon').fill(story)
   await page.getByRole('button', { name: 'Prévisualiser', exact: true }).click()
   await page.getByRole('button', { name: 'Ajouter au voyage' }).click()
-  await expect(page.getByRole('alert')).toContainText('ne peuvent pas être lus')
+  await expect(page.getByTestId('creator').getByRole('alert')).toContainText('ne peuvent pas être lus')
   expect(await page.evaluate(key => localStorage.getItem(key), journalsKey)).toBe(raw)
   await expect(page).toHaveURL(/trip-create\/trip-tokyo$/)
 })

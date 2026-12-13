@@ -9,6 +9,7 @@ import ShareStudio from './components/ShareStudio'
 import ChapterShareStudio from './components/ChapterShareStudio'
 import Icon from './components/Icon'
 import { readTrip } from './journal'
+import { isLegacyConsultation } from './legacy-consultation'
 import { readJournals, journalForTrip, saveChapter, upcomingForJournal } from './trip-journals'
 import { hydrateJournals, hydrateTrip, prepareMediaStorage, releaseHydratedMedia } from './media-store'
 import type { PersonalJournal } from './trip-journals'
@@ -24,6 +25,8 @@ const DiscoveryMap = lazy(() => import('./components/DiscoveryMap'))
 const FamilyPlanner = lazy(() => import('./components/FamilyPlanner'))
 const VisayasShowcase = lazy(() => import('./components/VisayasShowcase'))
 const JourneyPlayer = lazy(() => import('./components/JourneyPlayer'))
+const TransactionalWorkspace = (import.meta.env.VITE_TRANSACTIONAL_WORKSPACE_ORIGIN || import.meta.env.VITE_TRANSACTIONAL_PORTAL === '1')
+  ? lazy(() => import('./components/TransactionalWorkspace')) : null
 
 type View = string
 function currentView(): View {
@@ -52,6 +55,23 @@ function plannedStepLabel(tripId: string, link?: PlannedStepLink): string | unde
 }
 
 export default function App() {
+  if (TransactionalWorkspace && import.meta.env.VITE_TRANSACTIONAL_PORTAL === '1' && (window.location.pathname === '/espace-local/' || window.location.pathname === '/espace-local/index.html')) {
+    if (!window.isSecureContext) return <main role="alert">Cet espace nécessite un contexte sécurisé.</main>
+    return <Suspense fallback={<p role="status">Ouverture de l’espace de transfert…</p>}><TransactionalWorkspace /></Suspense>
+  }
+  if (TransactionalWorkspace && import.meta.env.VITE_TRANSACTIONAL_WORKSPACE_ORIGIN) {
+    const destination = import.meta.env.VITE_TRANSACTIONAL_WORKSPACE_ORIGIN
+    // Until an independent destination is qualified, this build is loopback-only.
+    // Do not mount the historical app on a mismatch (nor pick a mode from the URL).
+    if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]*$/.test(destination) || window.location.origin !== destination || !window.isSecureContext) {
+      return <main className="workspace-heading page-width"><h1>Espace de transfert indisponible</h1><p role="alert">Ce build ne peut être ouvert que sur son origine de destination dédiée.</p></main>
+    }
+    return <Suspense fallback={<p role="status">Ouverture de l’espace de transfert…</p>}><TransactionalWorkspace /></Suspense>
+  }
+  return <LegacyApp />
+}
+
+function LegacyApp() {
   const [view, setView] = useState<View>(currentView)
   const [stored, setStored] = useState(readTrip)
   const [journals, setJournals] = useState(readJournals)
@@ -71,6 +91,7 @@ export default function App() {
   const journalChapter = journal?.chapters.find(item => item.id === journalChapterId)
   const tripCreating = view.startsWith('trip-create/')
   const plannedRoute = tripCreating && tripParts[2] === 'planned'
+  const blockedPlannedCreation = plannedRoute && isLegacyConsultation()
   const tripCreatePlanLink: PlannedStepLink | undefined = plannedRoute && tripParts[3] && tripParts[4] ? { tripId: journalTripId, stepId: tripParts[3], place: tripParts[4] } : undefined
   const liveCreateContext = tripCreating && journal ? { id: journal.tripId, destination: journal.destination, departure: journal.departure } : undefined
   const liveEditDraft = tripCreating && !plannedRoute ? journalChapter : undefined
@@ -211,6 +232,7 @@ export default function App() {
       ...(journalTripId === 'family-philippines-2027' ? [['Préparation familiale', 'philippines']] : []), ['Carte', `explore/${contextId}`], ['Programme', `plan/${contextId}`], ['Carnet', `trip/${contextId}`], ['Film', `motion/${contextId}`], ['Aujourd’hui', `today/${contextId}`],
     ].map(([label,route]) => <a key={route} href={`#${route}`} aria-current={view === route ? 'page' : undefined}>{label}</a>)}</div></nav>}
     <main id="main" ref={mainRef} tabIndex={-1}>
+      {isLegacyConsultation() && view !== 'tools' && <aside className="page-width"><p>Programme historique en consultation. Pour poursuivre les modifications, préparez un transfert depuis les outils du carnet. Les carnets et photos restent accessibles.</p>{import.meta.env.VITE_TRANSACTIONAL_PORTAL === '1' && window.isSecureContext && <a href="/espace-local/">Ouvrir l’espace local</a>}</aside>}
       {!mediaReady ? <p role="status" className="page-width">Ouverture de vos médias locaux…</p> : <>
       {view === 'philippines' && <Suspense fallback={<p className="page-width" role="status">Préparation du voyage…</p>}><FamilyPlanner /></Suspense>}
       {(journals.error || stored.error || mediaError) && <p role="alert" className="error-message page-width">{journals.error || stored.error || mediaError}</p>}
@@ -231,9 +253,9 @@ export default function App() {
       {(view === 'explore' || view.startsWith('explore/')) && <Suspense fallback={<p className="page-width" role="status">Ouverture de la carte…</p>}><DiscoveryMap key={view} id={draftId(view)} /></Suspense>}
       {view === 'visayas' && <Suspense fallback={<p className="page-width" role="status">Ouverture des Visayas…</p>}><VisayasShowcase /></Suspense>}
       {view === 'demo' && <Demo openDay={openDay} />}
-      {view === 'tools' && <section className="tools-page page-width" aria-labelledby="tools-title"><p className="eyebrow">Réglages et conservation</p><h1 id="tools-title">Outils du carnet</h1><Backup trip={stored.trip} onRestore={() => { void refreshStorage() }} /></section>}
+      {view === 'tools' && <section className="tools-page page-width" aria-labelledby="tools-title"><p className="eyebrow">Réglages et conservation</p><h1 id="tools-title">Outils du carnet</h1>{import.meta.env.VITE_TRANSACTIONAL_PORTAL === '1' && window.isSecureContext && <p>Espace séparé : ses données sont indépendantes et ne se synchronisent pas automatiquement avec ce carnet. <a href="/espace-local/">Ouvrir l’espace local</a></p>}<Backup trip={stored.trip} onRestore={() => { void refreshStorage() }} /></section>}
       {view.startsWith('motion/') && <Suspense fallback={<p className="page-width" role="status">Ouverture du voyage…</p>}><JourneyPlayer key={view} id={draftId(view) ?? ''} back={() => navigate(journalTripId === 'visayas' ? 'visayas' : journalTripId === 'demo' ? 'demo' : `trip/${encodeURIComponent(journalTripId)}`)} plan={() => navigate(journalTripId === 'visayas' ? 'visayas' : journalTripId === 'demo' ? 'home' : `plan/${encodeURIComponent(journalTripId)}`)} /></Suspense>}
-      {view.startsWith('today/') && <Today key={view} id={draftId(view) ?? ''} plan={() => navigate(`plan/${encodeURIComponent(journalTripId)}`)} open={chapter => navigate(`journey/${encodeURIComponent(journalTripId)}/${encodeURIComponent(chapter)}`)} />}
+      {view.startsWith('today/') && <Today key={view} id={draftId(view) ?? ''} readOnly={isLegacyConsultation()} plan={() => navigate(`plan/${encodeURIComponent(journalTripId)}`)} open={chapter => navigate(`journey/${encodeURIComponent(journalTripId)}/${encodeURIComponent(chapter)}`)} />}
       {view.startsWith('plan/') && <TripPlanner key={`${journalTripId}:${tripParts[2] ?? ''}`} panel={tripParts[2] === 'map' ? 'map' : 'programme'} id={draftId(view) ?? ''} openMotion={() => navigate(`motion/${encodeURIComponent(journalTripId)}`)} back={() => navigate('home')} openJournal={() => navigate(`trip/${encodeURIComponent(journalTripId)}`)} openPlannedStep={stop => { setEditing(undefined); navigate(`trip-create/${encodeURIComponent(journalTripId)}/planned/${encodeURIComponent(stop.id)}/${encodeURIComponent(stop.place)}`) }} />}
       {view.startsWith('day') && (
         <Chapter
@@ -245,7 +267,8 @@ export default function App() {
       )}
       {view.startsWith('trip/') && journal && <TripJournal openMotion={upcomingForJournal(journal.tripId) ? () => navigate(`motion/${encodeURIComponent(journal.tripId)}`) : undefined} journal={journal} open={chapter => navigate(`journey/${encodeURIComponent(journal.tripId)}/${encodeURIComponent(chapter.id)}`)} create={() => createTripChapter(journal)} edit={chapter => editTripChapter(journal, chapter)} />}
       {view.startsWith('journey/') && journal && journalChapter && <CustomChapter draft={journalChapter} plannedStepLabel={plannedStepLabel(journal.tripId, journalChapter.plannedStep)} home={() => navigate(`trip/${encodeURIComponent(journal.tripId)}`)} edit={() => editTripChapter(journal, journalChapter)} share={() => navigate(`journal-share/${encodeURIComponent(journal.tripId)}/${encodeURIComponent(journalChapter.id)}`)} />}
-      {tripCreating && tripCreateContext && !invalidTripCreation && <Creator localStore={false} firstChapter={Boolean(!tripEditDraft && journal?.chapters.length === 0)} personalDestination={tripCreateContext.destination} plannedStep={tripEditDraft?.plannedStep ?? tripCreatePlanLink} recoveryScope={`trip:${tripCreateContext.id}:${tripEditDraft?.id ?? (tripCreatePlanLink ? `planned:${tripCreatePlanLink.stepId}` : 'new')}`} key={`${view}:${newDraftNumber}`} initialDraft={tripEditDraft} onSave={async (_trip, saved, expected) => {
+      {blockedPlannedCreation && <p role="alert" className="page-width">Programme historique en consultation. Exportez vos voyages pour les modifier après transfert volontaire dans l’espace local.</p>}
+      {tripCreating && tripCreateContext && !invalidTripCreation && !blockedPlannedCreation && <Creator localStore={false} firstChapter={Boolean(!tripEditDraft && journal?.chapters.length === 0)} personalDestination={tripCreateContext.destination} plannedStep={tripEditDraft?.plannedStep ?? tripCreatePlanLink} recoveryScope={`trip:${tripCreateContext.id}:${tripEditDraft?.id ?? (tripCreatePlanLink ? `planned:${tripCreatePlanLink.stepId}` : 'new')}`} key={`${view}:${newDraftNumber}`} initialDraft={tripEditDraft} onSave={async (_trip, saved, expected) => {
         await saveChapter(tripCreateContext.id, tripCreateContext.destination, tripCreateContext.departure, saved, expected)
         await refreshStorage()
         navigate(`journey/${encodeURIComponent(tripCreateContext.id)}/${encodeURIComponent(saved.id)}`)

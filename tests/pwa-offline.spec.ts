@@ -53,44 +53,60 @@ test('installe le carnet comme PWA et ouvre la bibliothèque après un chargemen
   await expect(page.getByRole('heading', { name: 'Un café sans réseau' })).toBeVisible()
 })
 
-test('versionne le shell complet et sert hors ligne un bundle conservé du déploiement précédent', async ({ page, context }) => {
+test('versionne le shell complet et refuse hors ligne un bundle sans preuve de publication', async ({ page, context }) => {
   await prepare(page)
   await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker?.controller))).toBe(true)
   const result = await page.evaluate(async () => {
-    const names = (await caches.keys()).filter(name => name.startsWith('unsoirlabas-offline-'))
-    const shell = await caches.open(names[names.length - 1])
+    const names = (await caches.keys()).filter(name => /^unsoirlabas-offline-[a-f0-9]{16}$/.test(name))
+    const { version } = await (await fetch('/offline-version.json')).json()
+    if (!names.includes(version)) throw new Error('Copie de la version active absente')
+    const shell = await caches.open(version)
     return {
       names,
       paths: (await shell.keys()).map(request => new URL(request.url).pathname),
-      sw: await (await fetch('/offline-worker.js')).text(),
+      version,
     }
   })
-  expect(result.names.length).toBeLessThanOrEqual(2)
+  expect(result.names).toEqual([result.version])
   expect(result.paths).toContain('/')
   expect(result.paths).toContain('/manifest.webmanifest')
   expect(result.paths).toContain('/icons/icon-192.png')
   expect(result.paths).toContain('/icons/icon-512.png')
   expect(result.paths.some(path => path.startsWith('/assets/') && path.endsWith('.js'))).toBe(true)
   expect(result.paths.some(path => path.startsWith('/assets/') && path.endsWith('.css'))).toBe(true)
-  expect(result.sw).toContain('const NAME=')
   await page.evaluate(async () => {
-    const previous = await caches.open('unsoirlabas-offline-previous-release')
-    await previous.put(new Request(`${location.origin}/assets/index-previous-release.js`), new Response('previous release bundle'))
+    const unverified = await caches.open('unsoirlabas-offline-abcdef0123456789')
+    await unverified.put(new Request(`${location.origin}/assets/index-unverified1234.js`), new Response('unverified bundle'))
   })
   await context.setOffline(true)
-  expect(await page.evaluate(() => fetch('/assets/index-previous-release.js').then(response => response.text()))).toBe('previous release bundle')
+  expect(await page.evaluate(() => fetch('/assets/index-unverified1234.js').then(() => false, () => true))).toBe(true)
 })
 
-test('le shell est préchargé atomiquement et limite la rétention aux versions courante et précédente', async ({ page }) => {
+test('le reçu ne confirme que la version publiée et son inventaire complet', async ({ page }) => {
   await prepare(page)
   await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker?.controller))).toBe(true)
-  const source = await page.evaluate(async () => (await (await fetch('/offline-worker.js')).text()))
-  expect(source).toContain('await cache.addAll(FILES.map')
-  expect(source).toContain('await caches.delete(NAME)')
-  expect(source).toContain('throw error')
-  expect(source).toContain("await self.skipWaiting()")
-  expect(source).toContain('old.slice(0,Math.max(0,old.length-1))')
-  expect(source).not.toMatch(/cache\\.add\\([^)]*\\)\\.catch/)
+  const result = await page.evaluate(async () => {
+    const { version } = await (await fetch('/offline-version.json')).json()
+    const worker = navigator.serviceWorker.controller!
+    const status = () => new Promise(resolve => {
+      const channel = new MessageChannel()
+      channel.port1.onmessage = event => { channel.port1.close(); resolve(event.data) }
+      worker.postMessage('STATUS', [channel.port2])
+    })
+    const shell = await caches.open(version)
+    const receipt = await shell.match('/__offline_receipt__')
+    const installed = await receipt!.json()
+    const cached = (await shell.keys()).map(request => new URL(request.url).pathname).filter(path => path !== '/__offline_receipt__')
+    const before = await status()
+    // Leaving the receipt intact is insufficient if even one member is missing.
+    await shell.delete('/icons/icon-192.png')
+    return { version, installed, cached, before, after: await status() }
+  })
+  expect(result.installed).toMatchObject({ name: result.version, identity: 'legacy', document: '/' })
+  expect(result.installed.publication).toEqual(expect.any(String))
+  expect([...result.installed.files].sort()).toEqual(result.cached.sort())
+  expect(result.before).toMatchObject({ ready: true, version: result.version, identity: 'legacy' })
+  expect(result.after).toMatchObject({ ready: false, version: result.version, identity: 'legacy' })
 })
 
 test('ne met jamais en cache API vocale, pièces audio ni réponses sensibles', async ({ page }) => {

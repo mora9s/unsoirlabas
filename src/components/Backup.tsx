@@ -2,12 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { archiveFilename, createArchive, previewArchive } from '../archive'
 import { storageKey, validateTrip } from '../journal'
 import { upcomingKey, validateUpcomingTrips } from '../upcoming-trips'
+import { assertLegacyProgramWritable, isLegacyConsultation } from '../legacy-consultation'
 import { journalsKey, legacyId, validateJournals } from '../trip-journals'
 import type { Trip } from '../journal'
 import { importArchiveMediaUnlocked, withMediaDurabilityLock } from '../media-store'
 import Icon from './Icon'
 import OfflineAccess from './OfflineAccess'
 import { backupFingerprint, backupStatus, recordBackup } from '../backup-status'
+import { readFamily } from '../family-store'
+import { createTransferPair } from '../transfer-pair'
 
 type Notice = { kind: 'success' | 'error' | 'info'; text: string }
 
@@ -30,6 +33,25 @@ function storedValue<T>(key: string, fallback: T, valid: (value: unknown) => val
   return value
 }
 
+// A v1 ZIP contains only the historical journal. Its replacement is safe in
+// consultation only when neither direction of any existing link changes.
+function assertConsultationArchive(preview: Awaited<ReturnType<typeof previewArchive>>, fallback: Trip) {
+  if (!isLegacyConsultation()) return
+  if (preview.upcomingTrips !== undefined || preview.personalJournals !== undefined) assertLegacyProgramWritable()
+  const current = storedValue(storageKey, fallback, validateTrip)
+  const journals = storedValue(journalsKey, { version: 1, journals: [] }, validateJournals)
+  const upcoming = storedValue(upcomingKey, [], validateUpcomingTrips)
+  const mirror = journals.journals.find(item => item.tripId === legacyId)
+  const links = (drafts: Trip['drafts']) => JSON.stringify(drafts.filter(d => d.plannedStep).map(d => [d.id, d.plannedStep!.tripId, d.plannedStep!.stepId, d.plannedStep!.place]).sort((a, b) => a[0].localeCompare(b[0])))
+  const nextIds = new Set(preview.trip.drafts.map(d => d.id))
+  const currentIds = new Set(current.drafts.map(d => d.id))
+  const mirrorIds = mirror && new Set(mirror.chapters.map(d => d.id))
+  const reverseLinks = upcoming.flatMap(trip => trip.plan?.stops.flatMap(stop => stop.chapterId ? [stop.chapterId] : []) ?? [])
+  if (links(current.drafts) !== links(preview.trip.drafts) || (mirror && links(mirror.chapters) !== links(preview.trip.drafts)) || reverseLinks.some(id => currentIds.has(id) !== nextIds.has(id) || (mirrorIds && mirrorIds.has(id) !== nextIds.has(id)))) {
+    throw new Error('Cette archive modifierait ou rendrait ambigu un lien du programme en consultation. Aucune donnée n’a été modifiée. Conservez cette archive séparément : ce ZIP ancien ne constitue pas un transfert complet. Pour transférer les données actuelles, préparez les deux fichiers ZIP et JSON depuis les outils.')
+  }
+}
+
 export default function Backup({ trip, onRestore }: { trip: Trip; onRestore: (trip: Trip) => void }) {
   const input = useRef<HTMLInputElement>(null)
   const previewTitle = useRef<HTMLHeadingElement>(null)
@@ -40,6 +62,8 @@ export default function Backup({ trip, onRestore }: { trip: Trip; onRestore: (tr
   const [safetyDownloadRequested, setSafetyDownloadRequested] = useState(false)
   const [safetyConfirmed, setSafetyConfirmed] = useState(false)
   const [storageEstimate, setStorageEstimate] = useState<{ usage?: number; quota?: number }>()
+  const [transfer, setTransfer] = useState<Awaited<ReturnType<typeof createTransferPair>> & { capturedAt: string }>()
+  const preparingTransfer = useRef(false)
   const safetySnapshot = useRef<[string | null, string | null, string | null] | null>(null)
 
   useEffect(() => {
@@ -105,10 +129,36 @@ export default function Backup({ trip, onRestore }: { trip: Trip; onRestore: (tr
     finally { setBusy(false) }
   }
 
+  async function prepareTransfer() {
+    if (busy || preparingTransfer.current) return
+    preparingTransfer.current = true
+    setBusy(true); setNotice(undefined); setTransfer(undefined)
+    try {
+      const pair = await withMediaDurabilityLock(async () => {
+        // Capture only saved data, together in this callback; retain the read
+        // boundary through the ZIP media reads. This does not fence legacy tabs.
+        const currentTrip = storedValue(storageKey, trip, validateTrip)
+        const upcomingTrips = storedValue(upcomingKey, [], validateUpcomingTrips)
+        const personalJournals = storedValue(journalsKey, { version: 1, journals: [] }, validateJournals)
+        const family = readFamily()
+        if (family.error) throw new Error(family.error)
+        const createdAt = new Date().toISOString()
+        return { ...await createTransferPair(currentTrip, family.data, { upcomingTrips, personalJournals }, createdAt), capturedAt: createdAt }
+      })
+      setTransfer(pair)
+    } catch (error) { setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Le transfert n’a pas pu être préparé.' }) }
+    finally { preparingTransfer.current = false; setBusy(false) }
+  }
+
   async function stage(file?: File) {
     if (!file) return
     setBusy(true); setNotice(undefined); setStaged(undefined); setSafetyDownloadRequested(false); setSafetyConfirmed(false); safetySnapshot.current = null
-    try { setStaged(await previewArchive(file)) }
+    try {
+      const preview = await previewArchive(file)
+      if (preview.upcomingTrips !== undefined) assertLegacyProgramWritable()
+      assertConsultationArchive(preview, trip)
+      setStaged(preview)
+    }
     catch (error) { setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Cette archive ne peut pas être restaurée.' }) }
     finally { setBusy(false); if (input.current) input.current.value = '' }
   }
@@ -138,6 +188,7 @@ export default function Backup({ trip, onRestore }: { trip: Trip; onRestore: (tr
     setBusy(true)
     try {
       await withMediaDurabilityLock(async () => {
+        assertConsultationArchive(staged, trip)
         if (!safetySnapshot.current || [storageKey, upcomingKey, journalsKey].some((key, index) => localStorage.getItem(key) !== safetySnapshot.current?.[index])) {
           setSafetyDownloadRequested(false); setSafetyConfirmed(false); safetySnapshot.current = null
           setNotice({ kind: 'error', text: 'Les données locales ont changé depuis la copie de sécurité. Téléchargez une nouvelle copie avant de restaurer.' })
@@ -150,7 +201,9 @@ export default function Backup({ trip, onRestore }: { trip: Trip; onRestore: (tr
           previous.set(upcomingKey, localStorage.getItem(upcomingKey))
           previous.set(journalsKey, localStorage.getItem(journalsKey))
           const allDrafts = [...staged.trip.drafts, ...(staged.personalJournals?.journals.flatMap(journal => journal.chapters) ?? [])]
-          const photos = await importArchiveMediaUnlocked(allDrafts.flatMap(draft => draft.media))
+          // Consultation restores portable inline bytes, avoiding any IDB writes
+          // that would otherwise need a second, non-atomic rollback.
+          const photos = isLegacyConsultation() ? allDrafts.flatMap(draft => draft.media) : await importArchiveMediaUnlocked(allDrafts.flatMap(draft => draft.media))
           let photoIndex = 0
           const durable = (draft: typeof allDrafts[number]) => ({ ...draft, media: draft.media.map(() => photos[photoIndex++]) })
           const restoredTrip = { ...staged.trip, drafts: staged.trip.drafts.map(durable) }
@@ -198,6 +251,18 @@ export default function Backup({ trip, onRestore }: { trip: Trip; onRestore: (tr
       <p className="local-note">Drive s’ouvre via la feuille de partage quand elle est disponible. Sinon, le téléchargement reste possible, même hors ligne ou sur un réseau local.</p>
       <p className="local-note" data-testid="storage-estimate">{storageEstimate?.usage !== undefined ? `Utilisation estimée : ${storageSize(storageEstimate.usage)} utilisés${storageEstimate.quota !== undefined ? ` sur ${storageSize(storageEstimate.quota)} estimés` : ''}.` : 'Estimation du stockage indisponible.'} Ce stockage peut être supprimé par le navigateur ; gardez une archive séparée.</p>
     </div>
+    <section className="safety-copy" aria-labelledby="transfer-export-title">
+      <h3 id="transfer-export-title">Préparer les deux fichiers d’un transfert</h3>
+      <p>Enregistrez d’abord vos modifications. Le ZIP contient les voyages et carnets ; le JSON, la préparation familiale. Les brouillons non enregistrés, l’audio et les préférences ne sont pas inclus. Gardez les deux fichiers ensemble et en lieu sûr : ils peuvent contenir des informations personnelles.</p>
+      <button className="text-button" type="button" onClick={() => void prepareTransfer()} disabled={busy}>Préparer un transfert (ZIP et JSON)</button>
+      {transfer && <>
+        <p role="status">Copie prise le <time dateTime={transfer.capturedAt}>{date(transfer.capturedAt)}</time>. Pour inclure des modifications enregistrées depuis, préparez un nouveau transfert et téléchargez à nouveau les deux fichiers.</p>
+        <div className="personal-actions">
+          <button className="text-button" type="button" onClick={() => download(transfer.archive, `voyages-et-carnets-${transfer.capturedAt.replace(/[:.]/g, '-')}.zip`)} disabled={busy}>Télécharger les voyages et carnets (ZIP)</button>
+          <button className="text-button" type="button" onClick={() => download(new Blob([transfer.familyJson], { type: 'application/json' }), `preparation-familiale-${transfer.capturedAt.replace(/[:.]/g, '-')}.json`)} disabled={busy}>Télécharger la préparation familiale (JSON)</button>
+        </div>
+      </>}
+    </section>
     {notice && <p role={notice.kind === 'error' ? 'alert' : 'status'} aria-live="polite" className={notice.kind === 'error' ? 'error-message backup-message' : notice.kind === 'success' ? 'success-message backup-message' : 'backup-message'}>{notice.text}</p>}
     {staged && <section className="restore-preview" aria-labelledby="restore-title" aria-live="polite">
       <p className="eyebrow">Archive prête à relire</p><h3 id="restore-title" ref={previewTitle} tabIndex={-1}>Restaurer ce carnet ?</h3>

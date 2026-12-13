@@ -21,15 +21,24 @@ import {
   statusLabels,
   totals,
 } from "../family-store";
-import type { Choice, FamilyState } from "../family-store";
+import type { Choice, Expense, FamilyState } from "../family-store";
 import OfflineAccess from "./OfflineAccess";
 import { createId } from "../id";
 import { readUpcoming } from "../upcoming-trips";
-import { saveUpcomingMetadataUnlocked } from "../trip-journals";
+import type { UpcomingTrip } from "../upcoming-trips";
+import { isLegacyConsultation } from "../legacy-consultation";
+import { readJournals, saveUpcomingMetadataUnlocked } from "../trip-journals";
+
 import { withMediaDurabilityLock } from "../durability-lock";
 import "./family-planner.css";
 const FamilyMap = lazy(() => import("./FamilyMap"));
 type Tab = "explore" | "days" | "budget" | "prepare";
+type FamilyAuthority = {
+  data: FamilyState;
+  read: () => Promise<FamilyState>;
+  update: (operation: (data: FamilyState) => FamilyState) => Promise<void>;
+  ensureTrip: (trip: UpcomingTrip) => Promise<void>;
+};
 function DayNote({
   date,
   saved,
@@ -37,11 +46,13 @@ function DayNote({
 }: {
   date: string;
   saved: string;
-  onSave: (value: string, original: string) => boolean;
+  onSave: (value: string, original: string) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(saved);
   const original = useRef(saved);
   const dirty = useRef(false);
+  const saving = useRef(false);
+  const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   useEffect(() => {
     if (!dirty.current) {
@@ -54,6 +65,7 @@ function DayNote({
       Nos notes pour le {dateLabel(date)}
       <textarea
         value={draft}
+        readOnly={pending}
         rows={2}
         maxLength={3000}
         placeholder="Un horaire, un rendez-vous, une envie…"
@@ -62,9 +74,12 @@ function DayNote({
           dirty.current = true;
           setMessage("");
         }}
-        onBlur={() => {
-          if (dirty.current && draft !== original.current) {
-            if (onSave(draft, original.current)) {
+        onBlur={async () => {
+          if (dirty.current && draft !== original.current && !saving.current) {
+            saving.current = true;
+            setPending(true);
+            setMessage("");
+            if (await onSave(draft, original.current)) {
               dirty.current = false;
               original.current = draft;
               setMessage("Notes enregistrées.");
@@ -72,6 +87,8 @@ function DayNote({
               setMessage(
                 "Notes non enregistrées : conservez ce texte et vérifiez le message ci-dessus.",
               );
+            saving.current = false;
+            setPending(false);
           }
         }}
       />
@@ -101,7 +118,7 @@ function Modal({
       ref={ref}
       className="fp-dialog"
       aria-labelledby="fp-dialog-title"
-      onCancel={close}
+      onCancel={(e) => { e.preventDefault(); close(); }}
     >
       <header>
         <p className="eyebrow">Votre préparation</p>
@@ -129,7 +146,7 @@ function ChoiceEditor({
 }: {
   place: Place;
   choice: Choice;
-  onSave: (choice: Choice, original: Choice) => boolean;
+  onSave: (choice: Choice, original: Choice) => Promise<boolean>;
   close: () => void;
   editPlace?: () => void;
   removePlace?: () => void;
@@ -137,10 +154,13 @@ function ChoiceEditor({
   const [draft, setDraft] = useState(choice),
     [error, setError] = useState("");
   const [original] = useState(choice);
+  const saving = useRef(false);
   const stage = stages.find((s) => s.id === place.stage)!;
   const patch = (v: Partial<Choice>) => setDraft((c) => ({ ...c, ...v }));
-  function submit(e: FormEvent) {
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent) {
     e.preventDefault();
+    if (saving.current) return;
     if (
       draft.date &&
       draft.date !== original.date &&
@@ -162,14 +182,20 @@ function ChoiceEditor({
       );
       return;
     }
-    if (onSave(draft, original)) close();
+    saving.current = true;
+    setBusy(true);
+    const ok = await onSave(draft, original);
+    setBusy(false);
+    saving.current = false;
+    if (ok) close();
     else
       setError(
         "Enregistrement impossible. Consultez le message de stockage et exportez votre copie si nécessaire.",
       );
   }
   return (
-    <Modal title={place.name} close={close}>
+    <Modal title={place.name} close={() => { if (!saving.current) close(); }}>
+      <fieldset disabled={busy} className="fp-write-fields">
       <div className="fp-detail-intro">
         <span className={`fp-kind ${place.kind}`}>
           {kindLabels[place.kind]}
@@ -386,6 +412,7 @@ function ChoiceEditor({
           </button>
         </div>
       </form>
+      </fieldset>
     </Modal>
   );
 }
@@ -396,13 +423,16 @@ function AddPlace({
   initial,
 }: {
   stage: StageId;
-  onAdd: (place: Place) => boolean;
+  onAdd: (place: Place) => Promise<boolean>;
   close: () => void;
   initial?: Place;
 }) {
   const [error, setError] = useState("");
-  function submit(e: FormEvent<HTMLFormElement>) {
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (saving.current) return;
     const d = new FormData(e.currentTarget),
       s = stages.find((s) => s.id === d.get("stage"))!;
     const source = String(d.get("source") || "").trim();
@@ -435,7 +465,12 @@ function AddPlace({
       tags: ["Ajout personnel"],
       duration: "À préciser",
     };
-    if (onAdd(p)) close();
+    saving.current = true;
+    setBusy(true);
+    const ok = await onAdd(p);
+    setBusy(false);
+    saving.current = false;
+    if (ok) close();
     else
       setError(
         "Impossible d’ajouter ce lieu. Vérifiez les données et le stockage.",
@@ -444,8 +479,9 @@ function AddPlace({
   return (
     <Modal
       title={initial ? "Modifier mon idée" : "Une nouvelle idée"}
-      close={close}
+      close={() => { if (!saving.current) close(); }}
     >
+      <fieldset disabled={busy} className="fp-write-fields">
       <form onSubmit={submit} className="fp-edit-form">
         <label>
           Nom du lieu
@@ -536,11 +572,18 @@ function AddPlace({
           {initial ? "Enregistrer mon lieu" : "Ajouter mon idée"}
         </button>
       </form>
+      </fieldset>
     </Modal>
   );
 }
-export default function FamilyPlanner() {
-  const [stored, setStored] = useState(readFamily),
+const familyTripId = "family-philippines-2027";
+function hasFamilyJournal() {
+  return readUpcoming().trips.some(trip => trip.id === familyTripId) ||
+    readJournals().data.journals.some(journal => journal.tripId === familyTripId);
+}
+
+export default function FamilyPlanner({ authority }: { authority?: FamilyAuthority }) {
+  const [legacy, setStored] = useState(() => authority ? undefined : readFamily()),
     [stage, setStage] = useState<StageId | "all">("all"),
     [tab, setTab] = useState<Tab>("days");
   const [kind, setKind] = useState<Kind | "all">("all"),
@@ -557,16 +600,40 @@ export default function FamilyPlanner() {
     [importConfirmed, setImportConfirmed] = useState(false);
   const [editingPlace, setEditingPlace] = useState<Place | undefined>();
   const [fieldDay, setFieldDay] = useState<PlanDay | null>(null);
+  const [budgetOpening, setBudgetOpening] = useState<number>();
+  const [budgetPending, setBudgetPending] = useState(false);
+  const budgetSaving = useRef(false);
+  const [expenseDrafts, setExpenseDrafts] = useState<Record<string, Expense>>({});
+  const [pendingExpenses, setPendingExpenses] = useState<string[]>([]);
+  const expenseSaves = useRef(new Set<string>());
   const manilaToday = new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit"}).format(new Date());
   const todayPlan = daily.find(d => d.date === manilaToday);
+  const stored = authority ? { data: authority.data, error: "" } : legacy!;
   const data = stored.data,
     all = useMemo(() => [...places, ...data.custom], [data.custom]),
     current = stages.find((s) => s.id === stage),
     sums = totals(data);
   const file = useRef<HTMLInputElement>(null);
+  const expenseRows = [
+    ...data.expenses.map(row => Object.hasOwn(expenseDrafts, row.id) ? expenseDrafts[row.id] : row),
+    ...Object.values(expenseDrafts).filter(row => !data.expenses.some(saved => saved.id === row.id)),
+  ];
+  function clearExpenseDraft(id: string) {
+    setExpenseDrafts(drafts => {
+      const next = { ...drafts };
+      delete next[id];
+      return next;
+    });
+  }
   const backupSnapshot = useRef<string | null | undefined>(undefined);
+  const isTransactional = Boolean(authority);
+  const consultation = !isTransactional && isLegacyConsultation();
+  const [canReadJournal, setCanReadJournal] = useState(() => consultation && hasFamilyJournal());
   useEffect(() => {
-    const refresh = () => setStored(readFamily());
+    const refresh = () => {
+      setStored(readFamily());
+      if (consultation) setCanReadJournal(hasFamilyJournal());
+    };
     const showMap = () => {
       setTab("explore");
       setLayout("map");
@@ -575,47 +642,52 @@ export default function FamilyPlanner() {
         ?.scrollIntoView({ behavior: "instant" });
     };
     window.addEventListener("family-show-map", showMap);
-    window.addEventListener("storage", refresh);
-    window.addEventListener("family-planner-updated", refresh);
+    if (!isTransactional) {
+      window.addEventListener("storage", refresh);
+      window.addEventListener("family-planner-updated", refresh);
+    }
     return () => {
       window.removeEventListener("family-show-map", showMap);
       window.removeEventListener("storage", refresh);
       window.removeEventListener("family-planner-updated", refresh);
     };
-  }, []);
+  }, [isTransactional, consultation]);
   async function openJournal() {
     try {
-      const id = "family-philippines-2027";
-      await withMediaDurabilityLock(async () => {
-      const current = readUpcoming();
-      if (current.error) throw new Error(current.error);
-      if (!current.trips.some((t) => t.id === id)) {
-        saveUpcomingMetadataUnlocked([
-          ...current.trips,
-          {
-            id,
-            destination: "Philippines · notre voyage",
-            departure: "2027-02-15",
-            endDate: "2027-03-10",
-            plan: {
-              ideas: [],
-              notes:
-                "Voyage familial envisagé, aucune réservation confirmée automatiquement. Préparation détaillée, alternatives et budget dans Philippines 2027 (#philippines).",
-              stops: stages.map((s) => ({
-                id: `base-${s.id}`,
-                place: s.name,
-                date: s.start,
-                point: { lat: s.lat, lon: s.lon },
-                kind: "stay" as const,
-                notes: `${s.nights} nuit${s.nights > 1 ? "s envisagées" : " envisagée"}. ${s.transfer}`,
-              })),
-            },
-          },
-        ]);
-        window.dispatchEvent(new Event("upcoming-trips-updated"));
+      const id = familyTripId;
+      if (consultation) {
+        if (hasFamilyJournal()) window.location.hash = `trip/${id}`;
+        else setCanReadJournal(false);
+        return;
       }
+      const trip: UpcomingTrip = {
+        id,
+        destination: "Philippines · notre voyage",
+        departure: stages[0].start,
+        endDate: stages[stages.length - 1].end,
+        plan: {
+          ideas: [],
+          notes: "Voyage familial envisagé, aucune réservation confirmée automatiquement. Préparation détaillée, alternatives et budget dans Philippines 2027 (#philippines).",
+          stops: stages.map((s) => ({
+            id: `base-${s.id}`,
+            place: s.name,
+            date: s.start,
+            point: { lat: s.lat, lon: s.lon },
+            kind: "stay" as const,
+            notes: `${s.nights} nuit${s.nights > 1 ? "s envisagées" : " envisagée"}. ${s.transfer}`,
+          })),
+        },
+      };
+      if (authority) await authority.ensureTrip(trip);
+      else await withMediaDurabilityLock(async () => {
+        const current = readUpcoming();
+        if (current.error) throw new Error(current.error);
+        if (!current.trips.some((t) => t.id === id)) {
+          saveUpcomingMetadataUnlocked([...current.trips, trip]);
+          window.dispatchEvent(new Event("upcoming-trips-updated"));
+        }
       });
-      window.location.hash = `trip/${id}`;
+      if (location.hash === "#philippines") window.location.hash = `trip/${id}`;
     } catch (error) {
       setNotice(
         error instanceof Error
@@ -646,10 +718,10 @@ export default function FamilyPlanner() {
         ),
     );
   }, [all, stage, kind, savedOnly, relaxed, query, data.choices]);
-  function update(fn: (d: FamilyState) => FamilyState) {
+  async function update(fn: (d: FamilyState) => FamilyState) {
     try {
-      const next = saveFamily(fn);
-      setStored({ data: next, error: "" });
+      if (authority) await authority.update(fn);
+      else setStored({ data: saveFamily(fn), error: "" });
       setNotice("Enregistré sur cet appareil.");
       return true;
     } catch (e) {
@@ -709,6 +781,16 @@ export default function FamilyPlanner() {
     setNotice(
       "Copie de préparation téléchargée. Conservez-la avec vos documents de voyage.",
     );
+  }
+  async function exportCurrent(reading = false) {
+    if (!authority && !reading) { doExport(); return; }
+    try {
+      const latest = authority ? await authority.read() : data;
+      if (reading) exportReading(latest);
+      else exportFamily(latest);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Impossible de créer la copie.");
+    }
   }
   function outsideStay(p: Place) {
     const date = data.choices[p.id]?.date;
@@ -787,7 +869,9 @@ export default function FamilyPlanner() {
               {label}
             </button>
           ))}
-          <button onClick={openJournal}>Notre carnet ↗</button>
+          {consultation && !canReadJournal ? (
+            <a href="#tools">Préparer le transfert</a>
+          ) : <button onClick={openJournal}>Notre carnet ↗</button>}
         </nav>
         {(tab === "explore" || tab === "days") && (
           <nav
@@ -1331,11 +1415,26 @@ export default function FamilyPlanner() {
                 min="0"
                 max="1000000"
                 step="0.01"
-                defaultValue={data.budget}
-                key={data.budget}
-                onBlur={(e) => {
-                  if (e.target.value && e.target.validity.valid)
-                    update((d) => ({ ...d, budget: Number(e.target.value) }));
+                defaultValue={budgetOpening ?? data.budget}
+                key={budgetOpening ?? data.budget}
+                readOnly={budgetPending}
+                onChange={() => setBudgetOpening(opening => opening ?? data.budget)}
+                onBlur={async (e) => {
+                  const { value, validity } = e.currentTarget;
+                  const budget = Number(value);
+                  if (budgetOpening === undefined || budgetSaving.current || !value || !validity.valid) return;
+                  if (budget !== budgetOpening) {
+                    budgetSaving.current = true;
+                    setBudgetPending(true);
+                    const ok = await update((d) => {
+                      if (d.budget !== budgetOpening) throw Error("Le budget cible a changé dans un autre onglet. Conservez votre saisie.");
+                      return { ...d, budget };
+                    });
+                    budgetSaving.current = false;
+                    setBudgetPending(false);
+                    if (!ok) return;
+                  }
+                  setBudgetOpening(undefined);
                 }}
               />
             </label>
@@ -1418,12 +1517,14 @@ export default function FamilyPlanner() {
             <p className="fp-fine">
               Ne ressaisissez pas ici un montant déjà renseigné dans une fiche.
             </p>
-            {data.expenses.map((e) => (
+            {expenseRows.map((e) => (
               <form
                 className="fp-expense"
                 key={`${e.id}-${e.cost}-${e.paid}-${e.label}-${e.confirmed}`}
-                onSubmit={(event) => {
+                onChange={() => setExpenseDrafts(drafts => Object.hasOwn(drafts, e.id) ? drafts : { ...drafts, [e.id]: e })}
+                onSubmit={async (event) => {
                   event.preventDefault();
+                  if (expenseSaves.current.has(e.id)) return;
                   const f = new FormData(event.currentTarget);
                   const next = {
                     ...e,
@@ -1436,10 +1537,17 @@ export default function FamilyPlanner() {
                     setNotice("Le montant payé ne peut pas dépasser le total.");
                     return;
                   }
-                  update((d) => ({
-                    ...d,
-                    expenses: d.expenses.map((x) => (x.id === e.id ? next : x)),
-                  }));
+                  expenseSaves.current.add(e.id);
+                  setPendingExpenses(ids => [...ids, e.id]);
+                  const ok = await update((d) => {
+                    if (JSON.stringify(d.expenses.find(x => x.id === e.id)) !== JSON.stringify(e)) {
+                      throw Error("Cette dépense a changé ou a été retirée dans un autre onglet.");
+                    }
+                    return { ...d, expenses: d.expenses.map(x => x.id === e.id ? next : x) };
+                  });
+                  expenseSaves.current.delete(e.id);
+                  setPendingExpenses(ids => ids.filter(id => id !== e.id));
+                  if (ok) clearExpenseDraft(e.id);
                 }}
               >
                 <label>
@@ -1449,6 +1557,7 @@ export default function FamilyPlanner() {
                     required
                     maxLength={160}
                     defaultValue={e.label}
+                    readOnly={pendingExpenses.includes(e.id)}
                   />
                 </label>
                 <label>
@@ -1461,6 +1570,7 @@ export default function FamilyPlanner() {
                     max="1000000"
                     step="0.01"
                     defaultValue={e.cost}
+                    readOnly={pendingExpenses.includes(e.id)}
                   />
                 </label>
                 <label>
@@ -1473,6 +1583,7 @@ export default function FamilyPlanner() {
                     max="1000000"
                     step="0.01"
                     defaultValue={e.paid}
+                    readOnly={pendingExpenses.includes(e.id)}
                   />
                 </label>
                 <label className="fp-check-inline">
@@ -1480,21 +1591,25 @@ export default function FamilyPlanner() {
                     type="checkbox"
                     name="confirmed"
                     defaultChecked={e.confirmed}
+                    disabled={pendingExpenses.includes(e.id)}
                   />{" "}
                   Prix confirmé
                 </label>
-                <button className="fp-secondary" type="submit">
+                <button className="fp-secondary" type="submit" disabled={pendingExpenses.includes(e.id)}>
                   Enregistrer
                 </button>
                 <button
                   type="button"
                   aria-label={`Retirer ${e.label}`}
-                  onClick={() => {
+                  disabled={pendingExpenses.includes(e.id)}
+                  onClick={async () => {
                     if (window.confirm(`Retirer « ${e.label} » du budget ?`))
-                      update((d) => ({
-                        ...d,
-                        expenses: d.expenses.filter((x) => x.id !== e.id),
-                      }));
+                      if (await update((d) => {
+                        if (JSON.stringify(d.expenses.find(x => x.id === e.id)) !== JSON.stringify(e)) {
+                          throw Error("Cette dépense a changé dans un autre onglet. Vérifiez-la avant de la retirer.");
+                        }
+                        return { ...d, expenses: d.expenses.filter(x => x.id !== e.id) };
+                      })) clearExpenseDraft(e.id);
                   }}
                 >
                   Retirer
@@ -1617,24 +1732,24 @@ export default function FamilyPlanner() {
                 son propre fichier JSON, distinct du ZIP des carnets.
               </p>
               <div className="fp-backup-actions">
-                <button className="fp-primary" onClick={doExport}>
+                <button className="fp-primary" onClick={() => void exportCurrent()}>
                   Exporter la préparation
                 </button>
-                <button
+                {!authority && <button
                   className="fp-secondary"
                   onClick={() => file.current?.click()}
                 >
                   Importer une préparation
-                </button>
+                </button>}
                 <button
                   className="fp-secondary"
                   disabled={!!stored.error}
-                  onClick={() => exportReading(data)}
+                  onClick={() => void exportCurrent(true)}
                 >
                   Télécharger la copie de lecture
                 </button>
               </div>
-              <input
+              {!authority && <input
                 ref={file}
                 className="fp-file"
                 type="file"
@@ -1658,7 +1773,7 @@ export default function FamilyPlanner() {
                     e.target.value = "";
                   }
                 }}
-              />
+              />}
               <OfflineAccess />
             </div>
             <div className="fp-source-links">
@@ -1692,9 +1807,9 @@ export default function FamilyPlanner() {
             Votre espace de préparation <span>· sauvegarde locale</span>
           </p>
           <div>
-            <button onClick={doExport}>Exporter</button>
+            <button onClick={() => void exportCurrent()}>Exporter</button>
             <button
-              onClick={() => exportReading(data)}
+              onClick={() => void exportCurrent(true)}
               disabled={!!stored.error}
             >
               Copie de lecture ↗
@@ -1736,7 +1851,7 @@ export default function FamilyPlanner() {
           }
           removePlace={
             chosen.id.startsWith("custom-")
-              ? () => {
+              ? async () => {
                   if (
                     !window.confirm(
                       `Supprimer « ${chosen.name} », ses notes et ses montants de cette préparation ?`,
@@ -1744,7 +1859,11 @@ export default function FamilyPlanner() {
                   )
                     return;
                   if (
-                    update((d) => {
+                    await update((d) => {
+                      if (JSON.stringify(d.custom.find(p => p.id === chosen.id)) !== JSON.stringify(chosen) ||
+                          JSON.stringify(d.choices[chosen.id]) !== JSON.stringify(data.choices[chosen.id])) {
+                        throw new Error("Ce lieu a changé dans un autre onglet. Vérifiez sa fiche avant de le retirer.");
+                      }
                       const choices = { ...d.choices };
                       delete choices[chosen.id];
                       return {
@@ -1768,6 +1887,9 @@ export default function FamilyPlanner() {
           initial={editingPlace}
           onAdd={(p) =>
             update((d) => {
+              if (editingPlace && JSON.stringify(d.custom.find(item => item.id === p.id)) !== JSON.stringify(editingPlace)) {
+                throw new Error("Ce lieu a changé ou a été supprimé dans un autre onglet.");
+              }
               const nextStage = stages.find((s) => s.id === p.stage)!;
               const old = d.choices[p.id];
               return {
@@ -1848,7 +1970,7 @@ export default function FamilyPlanner() {
           </div>
         </Modal>
       )}
-      {staged && (
+      {!authority && staged && (
         <Modal
           title="Restaurer cette préparation ?"
           close={() => setStaged(null)}
@@ -1888,6 +2010,7 @@ export default function FamilyPlanner() {
                   );
                   return;
                 }
+
                 localStorage.setItem(familyKey, JSON.stringify(staged));
                 setStored({ data: staged, error: "" });
                 window.dispatchEvent(new Event("family-planner-updated"));

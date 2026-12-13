@@ -27,7 +27,6 @@ test('un voyage devient un espace de préparation durable et adressable', async 
   await page.getByLabel('Date de l’étape').fill(nextDate(31))
   await page.getByRole('button', { name: 'Ajouter une étape' }).click()
   await page.getByLabel('Notes de préparation').fill('Réserver le train.')
-  await page.getByLabel('Notes de préparation').blur()
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('un-soir-la-bas-upcoming-v1') || '[]')[0].plan.notes)).toBe('Réserver le train.')
   await page.reload()
   await openTools(page)
@@ -52,6 +51,30 @@ test('lien inconnu et stockage corrompu préservent les données et montrent une
   await openTools(page)
   await expect(page.getByRole('alert')).toContainText('décomptes')
   expect(await page.evaluate(() => localStorage.getItem('un-soir-la-bas-upcoming-v1'))).toBe('{broken')
+})
+
+test('une note historique refusée reste affichée même si la saisie revient à sa valeur initiale', async ({ page }) => {
+  await page.goto('/')
+  await page.evaluate(() => localStorage.setItem('un-soir-la-bas-upcoming-v1', JSON.stringify([
+    { id: 'alpha', destination: 'Alpha', departure: '2027-04-12', plan: { ideas: [], stops: [], notes: 'Note initiale' } },
+  ])))
+  await page.goto('/#plan/alpha')
+  const notes = page.getByLabel('Notes de préparation')
+  await expect(notes).toHaveValue('Note initiale')
+  // Establish a different durable value without assuming fresh reads across renderers.
+  await page.evaluate(() => {
+    const key = 'un-soir-la-bas-upcoming-v1'
+    const trips = JSON.parse(localStorage.getItem(key)!)
+    trips[0].plan.notes = 'Note concurrente durable'
+    localStorage.setItem(key, JSON.stringify(trips))
+  })
+  const error = page.locator('.planner-notes').getByRole('alert')
+  await notes.fill('Brouillon refusé')
+  await expect(error).toContainText('Notes non enregistrées')
+  await notes.fill('Note initiale')
+  await expect(notes).toHaveValue('Note initiale')
+  await expect(error).toContainText('Notes non enregistrées')
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('un-soir-la-bas-upcoming-v1')!)[0].plan.notes)).toBe('Note concurrente durable')
 })
 
 test('préparation lisible sur téléphone', async ({ page }) => {

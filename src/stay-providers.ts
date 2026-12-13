@@ -18,9 +18,9 @@ export class ProviderError extends Error {
 
 const geocodeCache = new Map<string, GeocodedPlace[]>()
 
-function cachedGeocode(query: string): GeocodedPlace[] | undefined {
+function cachedGeocode(query: string, persistent: boolean): GeocodedPlace[] | undefined {
   const memory = geocodeCache.get(query)
-  if (memory) return memory
+  if (memory || !persistent) return memory
   try {
     const entries: unknown = JSON.parse(localStorage.getItem(GEOCODE_CACHE_KEY) || '{}')
     if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return undefined
@@ -38,8 +38,9 @@ function cachedGeocode(query: string): GeocodedPlace[] | undefined {
   } catch { return undefined }
 }
 
-function cacheGeocode(query: string, results: GeocodedPlace[]) {
+function cacheGeocode(query: string, results: GeocodedPlace[], persistent: boolean) {
   geocodeCache.set(query, results)
+  if (!persistent) return
   try {
     const previous: unknown = JSON.parse(localStorage.getItem(GEOCODE_CACHE_KEY) || '{}')
     const cache = previous && typeof previous === 'object' && !Array.isArray(previous) ? previous as Record<string, unknown> : {}
@@ -65,10 +66,10 @@ async function reserveNominatimRequest(signal?: AbortSignal) {
   })
 }
 
-export async function geocodeDestination(query: string, signal?: AbortSignal, endpoint = NOMINATIM_ENDPOINT): Promise<GeocodedPlace[]> {
+export async function geocodeDestination(query: string, signal?: AbortSignal, endpoint = NOMINATIM_ENDPOINT, persistent = true): Promise<GeocodedPlace[]> {
   const normalized = query.trim().toLocaleLowerCase('fr-FR')
   if (!normalized || normalized.length > 120) return []
-  const cached = cachedGeocode(normalized)
+  const cached = cachedGeocode(normalized, persistent)
   if (cached) return cached
   await reserveNominatimRequest(signal)
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
@@ -90,7 +91,7 @@ export async function geocodeDestination(query: string, signal?: AbortSignal, en
     const sourceId = `${value.osm_type}/${value.osm_id}`
     return [{ latitude, longitude, name: String(value.name || value.display_name.split(',')[0]).slice(0, 160), label: value.display_name.slice(0, 300), sourceId, sourceUrl: safeSourceUrl(`https://www.openstreetmap.org/${encodeURIComponent(value.osm_type)}/${encodeURIComponent(String(value.osm_id))}`) }]
   })
-  cacheGeocode(normalized, results)
+  cacheGeocode(normalized, results, persistent)
   return results
 }
 

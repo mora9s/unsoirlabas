@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { calendarDate, readUpcoming, transportModes } from '../upcoming-trips'
+import type { PlanStop, UpcomingTrip } from '../upcoming-trips'
 import { importImage } from '../journal'
 import type { Media } from '../journal'
 import { saveQuickMemory } from '../quick-memory'
@@ -62,42 +64,56 @@ function QuickMemory({tripId,date,stopId,open}: {tripId:string;date:string;stopI
   </form>
 }
 
-export default function Today({id,plan,open}: {id:string;plan:()=>void;open:(id:string)=>void}) {
+export default function Today({id,plan,open, readOnly = false}: {id:string;plan:()=>void;open:(id:string)=>void;readOnly?:boolean}) {
   const [stored,setStored] = useState(readUpcoming)
+  useEffect(()=>{
+    const refresh=()=>setStored(readUpcoming())
+    window.addEventListener('storage',refresh);window.addEventListener('upcoming-trips-updated',refresh)
+    return ()=>{window.removeEventListener('storage',refresh);window.removeEventListener('upcoming-trips-updated',refresh)}
+  },[])
+  return <TodayPanel trip={stored.trips.find(t=>t.id===id)} error={stored.error} plan={plan} open={open} id={id} readOnly={readOnly} />
+}
+
+export function TodayPanel({ id, trip, plan, open, error, capture, initialDate = '', readOnly = false }: {
+  initialDate?: string;
+  id: string; trip?: UpcomingTrip; plan: () => void; open: (chapterId: string) => void; error?: string;
+  capture?: (date: string, stops: PlanStop[]) => ReactNode; readOnly?: boolean;
+}) {
   const [now,setNow] = useState(()=>new Date())
-  const [chosenDate,setChosenDate] = useState('')
+  const [chosenDate,setChosenDate] = useState(initialDate)
   const [stopId,setStopId] = useState('')
+
   const date=chosenDate || calendarDate(now)
-  const trip=stored.trips.find(t=>t.id===id)
   const stops=(trip?.plan?.stops ?? []).filter(s=>s.date===date).sort((a,b)=>(a.time || '99:99').localeCompare(b.time || '99:99'))
   const selected=stops.find(s=>s.id===stopId)?.id ?? stops[0]?.id ?? ''
   const clock=`${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`
   const next=stops.find(s=>s.time && (date!==calendarDate(now) || s.time>=clock))
   useEffect(()=>{
-    const refresh=()=>setStored(readUpcoming())
-    window.addEventListener('storage',refresh);window.addEventListener('upcoming-trips-updated',refresh)
     const timer=setInterval(()=>setNow(new Date()),30000)
-    return ()=>{clearInterval(timer);window.removeEventListener('storage',refresh);window.removeEventListener('upcoming-trips-updated',refresh)}
+    return ()=>clearInterval(timer)
   },[])
   return <section className="today-page page-width daily-plan">
     <button className="text-button" onClick={plan}>← Préparer le voyage</button>
     <p className="eyebrow">Votre compagnon de route</p><h1>{date===calendarDate(now) ? 'Aujourd’hui' : 'Votre journée'}{trip ? ` · ${trip.destination}` : ''}</h1>
-    {stored.error && <p role="alert">{stored.error}</p>}
-    {!trip ? <p>Ce voyage est introuvable sur cet appareil.</p> : <>
-      <OfflineAccess /><a className="button today-capture" href="#quick-memory" onClick={e=>{e.preventDefault();document.getElementById('quick-memory')?.scrollIntoView({behavior:'instant'});document.querySelector<HTMLTextAreaElement>('.quick-memory textarea')?.focus({preventScroll:true})}}>＋ Ajouter un souvenir</a>
+    {error && <p role="alert">{error}</p>}
+    {!trip && <p>Ce voyage est introuvable sur cet appareil.</p>}
+    {(trip || capture) && <>
+      {trip && <><OfflineAccess />{!readOnly && <a className="button today-capture" href="#quick-memory" onClick={e=>{e.preventDefault();document.getElementById('quick-memory')?.scrollIntoView({behavior:'instant'});document.querySelector<HTMLTextAreaElement>('.quick-memory textarea')?.focus({preventScroll:true})}}>＋ Ajouter un souvenir</a>}</>}
       <label className="today-date">Journée affichée<input type="date" value={date} onChange={event=>{setChosenDate(event.target.value);setStopId('')}} /></label>
       {chosenDate && <button className="text-button" onClick={()=>{setChosenDate('');setStopId('')}}>Revenir à aujourd’hui</button>}
       <p className="local-note">Dates et heures selon l’horloge de votre appareil. Les horaires sont ceux que vous avez saisis.</p>
       {next && <p className="today-next">{date===calendarDate(now) ? 'À venir' : 'Premier rendez-vous'} : <strong>{next.time} · {next.place}</strong></p>}
-      {!stops.length && <p>Aucune étape prévue ce jour. Vous pouvez garder un souvenir ou compléter le programme.</p>}
+      {!stops.length && <p>{readOnly ? 'Aucune étape prévue ce jour.' : 'Aucune étape prévue ce jour. Vous pouvez garder un souvenir ou compléter le programme.'}</p>}
       <div className="daily-columns">{stops.map(stop=><article className="daily-stop" key={stop.id}>
         <p className="eyebrow">{stop.time || 'Horaire libre'}{stop.kind==='stay' ? ' · Hébergement' : ''}</p><h2>{stop.place}</h2>
         {stop.transport && <p>Arrivée : {transportModes[stop.transport]}</p>}
         {stop.address && <p>{stop.address}</p>}{stop.booking && <p>Réservation : {stop.booking}</p>}{stop.notes && <p style={{whiteSpace:'pre-wrap'}}>{stop.notes}</p>}
         {(stop.point || stop.address?.trim()) && <a className="text-button" target="_blank" rel="noopener noreferrer" href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(stop.address?.trim() || `${stop.point!.lat},${stop.point!.lon}`)}`}>Ouvrir l’itinéraire ↗</a>}
       </article>)}</div>
-      <div id="quick-memory" /><label className="today-date">Associer le souvenir à<select value={selected} onChange={e=>setStopId(e.target.value)}>{stops.length ? stops.map(s=><option key={s.id} value={s.id}>{s.place}</option>) : <option value="">La journée du {date}</option>}</select></label>
-      <QuickMemory key={`${date}:${selected}`} tripId={id} date={date} stopId={selected} open={open}/>
+      {!readOnly && <><div id="quick-memory" />{capture ? capture(date, stops) : <>
+        <label className="today-date">Associer le souvenir à<select value={selected} onChange={e=>setStopId(e.target.value)}>{stops.length ? stops.map(s=><option key={s.id} value={s.id}>{s.place}</option>) : <option value="">La journée du {date}</option>}</select></label>
+        <QuickMemory key={`${date}:${selected}`} tripId={id} date={date} stopId={selected} open={open}/>
+      </>}</>}
       <p className="local-note">Vos souvenirs restent sur cet appareil. Pensez à télécharger une sauvegarde depuis les outils du carnet. Les liens d’itinéraire nécessitent une connexion et transmettent la destination à Google Maps.</p>
     </>}
   </section>

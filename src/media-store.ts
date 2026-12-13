@@ -1,5 +1,6 @@
 import type { Draft, Media, Trip } from './journal'
 import { journalsKey, persistLegacyJournalUnlocked, validateJournals } from './trip-journals'
+import { isLegacyConsultation } from './legacy-consultation'
 import { storageKey, validateTrip } from './journal'
 import { unsavedChaptersKey, validateUnsavedChapterEnvelope } from './unsaved-chapters'
 
@@ -18,7 +19,7 @@ type MigrationLog = { version: 1; key: string; state: 'writing' | 'ready'; updat
 function mediaRef(media: Media) { return media.storageRef ?? (media.src.startsWith(referencePrefix) ? media.src.slice(referencePrefix.length) : '') }
 function isDataUrl(value: string) { return /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) }
 function newRef() { return window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}` }
-function bytesFromDataUrl(value: string) {
+export function bytesFromDataUrl(value: string) {
   const match = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value)
   if (!match) throw new Error('Une image du carnet ne peut pas être déplacée vers le stockage durable.')
   const binary = atob(match[2])
@@ -124,6 +125,9 @@ async function migrateKey(key: string, valid: (value: unknown) => boolean, share
 }
 
 export async function prepareMediaStorage(): Promise<string> {
+  // Consultation reads both original inline photos and existing blob references.
+  // Do not migrate, mirror or collect a dataset that an earlier client can still edit.
+  if (isLegacyConsultation()) return ''
   try {
     await withMediaDurabilityLock(async () => {
       const shared = new Map<string, string>()
@@ -248,6 +252,8 @@ export async function cleanupOrphanedMediaUnlocked() {
       if (ref) live.add(ref)
     }
   }
+  // Cleanup must not create an empty database when existence is unverified.
+  if (typeof indexedDB.databases !== 'function' || !(await indexedDB.databases()).some(info => info.name === databaseName)) return
   const database = await openDatabase()
   try {
     await new Promise<void>((resolve, reject) => {

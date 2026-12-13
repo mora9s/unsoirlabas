@@ -135,6 +135,14 @@ test('les enregistrements, transcriptions et propositions restent isolés par vo
   await page.locator('.evening-ritual').getByRole('button', { name: 'Raconter à voix haute' }).click()
   await expect(page.getByTestId('voice-narration').getByLabel('Votre transcription')).toHaveValue('TOKYO_TRANSCRIPT_SECRET')
   await expect(page.getByTestId('voice-narration').getByLabel('Titre proposé')).toHaveValue('TOKYO_PROPOSAL_SECRET')
+  const beforeAcceptance = await page.evaluate(key => localStorage.getItem(key), journalsKey)
+  await page.getByTestId('voice-narration').getByRole('button', { name: 'Utiliser ce récit' }).click()
+  await expect(page.getByLabel('Votre récit relu')).toHaveValue('TOKYO_PROPOSAL_SECRET')
+  await expect.poll(() => page.evaluate(() => Object.entries(localStorage).some(([key, value]) => key.includes('unsaved') && value.includes('TOKYO_PROPOSAL_SECRET')))).toBe(true)
+  expect(await page.evaluate(key => localStorage.getItem(key), journalsKey)).toBe(beforeAcceptance)
+  await page.reload()
+  await page.getByRole('button', { name: 'Reprendre le chapitre' }).click()
+  await expect(page.getByLabel('Votre récit, à votre façon')).toHaveValue('TOKYO_PROPOSAL_SECRET')
 })
 
 test('un changement de voyage pendant une requête vocale active ne rattache pas son résultat au suivant', async ({ page }) => {

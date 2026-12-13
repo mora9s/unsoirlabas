@@ -15,8 +15,30 @@ export type StayPlan = {
   daysCount: number
 }
 export type NamedStayContext = { key: string; stay: StayPlan }
+export type StaySelection = { stay?: StayPlan; stayContexts?: NamedStayContext[]; selectedStayContextKey?: string }
 export function stayContextKey(anchor: StayPlan['anchor']): string {
   return `${anchor.latitude.toFixed(5)},${anchor.longitude.toFixed(5)}`
+}
+
+export function staySelectionSnapshot({ stay, stayContexts, selectedStayContextKey }: StaySelection) {
+  return JSON.stringify([selectedStayContextKey, stay, stayContexts ?? []])
+}
+
+export function savedStayContext({ stay, stayContexts }: StaySelection, key: string) {
+  return stayContexts?.find(item => item.key === key)?.stay ?? (stay && stayContextKey(stay.anchor) === key ? stay : undefined)
+}
+
+export function updateStaySelection<T extends StaySelection>(current: T, next: StayPlan, expected: string): T {
+  if (staySelectionSnapshot(current) !== expected) throw new Error('Cette préparation a changé dans un autre onglet. Relisez les centres et les journées enregistrés.')
+  const contexts = [...(current.stayContexts ?? [])]
+  if (current.stay) {
+    const key = stayContextKey(current.stay.anchor)
+    const named = contexts.find(item => item.key === key)
+    if (!named) contexts.push({ key, stay: current.stay })
+    else if (JSON.stringify(named.stay) !== JSON.stringify(current.stay)) throw new Error('Les deux copies de ce centre diffèrent. Aucun lieu ni aucune journée n’a été remplacé.')
+  }
+  const key = stayContextKey(next.anchor)
+  return { ...current, stay: next, stayContexts: [...contexts.filter(item => item.key !== key), { key, stay: next }], selectedStayContextKey: key }
 }
 export type ComposedStayDays = { days: StayDay[]; warnings: string[] }
 

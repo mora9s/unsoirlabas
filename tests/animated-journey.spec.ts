@@ -35,6 +35,42 @@ test('globe original, progression, photos à l’arrivée, carte et retour au bo
   expect(errors).toEqual([])
 })
 
+test('la lecture progresse en temps réel même avec des images espacées', async ({ page }) => {
+  await seed(page); await page.goto('/#motion/motion-test')
+  await expect(page.getByRole('button', { name: 'Lancer le voyage' })).toBeEnabled({ timeout: 20000 })
+  await page.evaluate(() => {
+    const pending = new Map<number, FrameRequestCallback>()
+    let id = 0
+    let frameTime: number | undefined
+    window.requestAnimationFrame = callback => { pending.set(++id, callback); return id }
+    window.cancelAnimationFrame = handle => { pending.delete(handle) }
+    Object.assign(window, { advanceJourneyFrame: (delay: number) => {
+      if (!pending.size) return false
+      const now = (frameTime ?? performance.now()) + delay
+      frameTime = now
+      const callbacks = [...pending.values()]
+      pending.clear()
+      callbacks.forEach(callback => callback(now))
+      return true
+    } })
+  })
+  const frame = async (delay: number) => {
+    await expect.poll(() => page.evaluate(ms => (window as unknown as { advanceJourneyFrame: (ms: number) => boolean }).advanceJourneyFrame(ms), delay)).toBe(true)
+  }
+  await page.getByRole('button', { name: 'Lancer le voyage' }).click()
+  await frame(3000)
+  await expect(page.getByRole('slider')).toHaveValue(/^2[5-9]\d$/)
+  // A long stall during the trip must not spend the newly reached arrival's display time.
+  await frame(20_000)
+  const arrival = page.getByTestId('journey-arrival')
+  await expect(arrival.getByRole('heading')).toHaveText('Cebu')
+  await expect(arrival.getByRole('img', { name: 'Le lagon' })).toBeVisible()
+  await frame(3900)
+  await expect(arrival.getByRole('heading')).toHaveText('Cebu')
+  await frame(200)
+  await expect(page.locator('.journey-description')).toContainText('voies maritimes')
+})
+
 test('lecture complète enchaîne les trajets et s’arrête à la dernière arrivée', async ({ page }) => {
   test.setTimeout(65000)
   await seed(page); await page.goto('/#motion/motion-test')

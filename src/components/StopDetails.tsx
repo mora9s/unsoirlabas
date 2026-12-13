@@ -5,7 +5,7 @@ import type { PlanStop, TransportMode } from '../upcoming-trips'
 
 type Place = { name: string; context: string; lat: number; lon: number }
 
-export default function StopDetails({ stop, first, chapters, update }: { stop: PlanStop; first: boolean; chapters: Draft[]; update: (stop: PlanStop) => Promise<boolean> }) {
+export default function StopDetails({ stop, first, chapters, update, qualification = false, readOnly = false }: { readOnly?: boolean; stop: PlanStop; first: boolean; chapters: Draft[]; update: (stop: PlanStop) => Promise<boolean>; qualification?: boolean }) {
   const [query, setQuery] = useState(stop.place)
   const [gps, setGps] = useState(stop.point ? `${stop.point.lat}, ${stop.point.lon}` : '')
   const [results, setResults] = useState<Place[]>([])
@@ -38,19 +38,20 @@ export default function StopDetails({ stop, first, chapters, update }: { stop: P
     if (!match || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) { setError('Utilisez latitude, longitude : par exemple 43.7031, 7.2661.'); return }
     locate({ lat, lon })
   }
+  if (readOnly) return <details className="stop-details"><summary>Détails de l’étape</summary>{stop.point && <p>Position : {stop.point.lat.toFixed(4)}, {stop.point.lon.toFixed(4)}</p>}{stop.transport && <p>Transport : {transportModes[stop.transport]}</p>}{stop.chapterId && chapters.find(chapter => chapter.id === stop.chapterId) && <p>Souvenir : {chapters.find(chapter => chapter.id === stop.chapterId)?.title}</p>}</details>
   return <details className="stop-details">
     <summary>{stop.point ? 'Lieu repéré' : 'Situer sur la carte'}{!first && ` · ${stop.transport ? transportModes[stop.transport] : 'Transport à choisir'}`}</summary>
     <div className="stop-fields">
       <label>Nom de l’étape<input defaultValue={stop.place} maxLength={160} onBlur={event => { const place = event.target.value.trim(); if (place && place !== stop.place) update({ ...stop, place }) }} /></label>
-      <label>Rechercher le lieu de {stop.place}<input value={query} maxLength={160} onChange={event => { request.current?.abort(); request.current = null; setBusy(false); setQuery(event.target.value); setResults([]) }} /></label>
+      {!qualification && <><label>Rechercher le lieu de {stop.place}<input value={query} maxLength={160} onChange={event => { request.current?.abort(); request.current = null; setBusy(false); setQuery(event.target.value); setResults([]) }} /></label>
       <button type="button" className="text-button" disabled={busy || !query.trim()} onClick={search}>{busy ? 'Recherche…' : 'Rechercher ce lieu'}</button>
       {results.length > 0 && <ul className="place-results">{results.map((p, i) => <li key={i}><button type="button" onClick={() => locate(p)}>{p.name}<small>{p.context} · {p.lat.toFixed(4)}, {p.lon.toFixed(4)}</small></button></li>)}</ul>}
-      <label>Coordonnées GPS de {stop.place}<input value={gps} onChange={event => setGps(event.target.value)} placeholder="43.7031, 7.2661" /></label>
+      </>}<label>Coordonnées GPS de {stop.place}<input value={gps} onChange={event => setGps(event.target.value)} placeholder="43.7031, 7.2661" /></label>
       <button type="button" className="text-button" onClick={saveGps}>Valider les coordonnées</button>
       {stop.point && <small>Position enregistrée : {stop.point.lat.toFixed(4)}, {stop.point.lon.toFixed(4)}</small>}
-      {!first && <label>Transport vers {stop.place}<select value={stop.transport ?? ''} onChange={event => { const next = { ...stop }; if (event.target.value) next.transport = event.target.value as TransportMode; else delete next.transport; update(next) }}><option value="">Choisir le transport</option>{Object.entries(transportModes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+      {!qualification && <>{!first && <label>Transport vers {stop.place}<select value={stop.transport ?? ''} onChange={event => { const next = { ...stop }; if (event.target.value) next.transport = event.target.value as TransportMode; else delete next.transport; update(next) }}><option value="">Choisir le transport</option>{Object.entries(transportModes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
       <label>Souvenirs à {stop.place}<select value={stop.chapterId ?? ''} onChange={event => { const next = { ...stop }; if (event.target.value) next.chapterId = event.target.value; else delete next.chapterId; update(next) }}><option value="">Sans chapitre associé</option>{stop.chapterId && !chapters.some(c => c.id === stop.chapterId) && <option value={stop.chapterId}>Chapitre indisponible</option>}{chapters.map(c => <option value={c.id} key={c.id}>{c.title}</option>)}</select></label>
-      <small>Les photos de ce chapitre apparaîtront à l’arrivée. Recherche de lieux : Photon / OpenStreetMap.</small>
+      <small>Les photos de ce chapitre apparaîtront à l’arrivée. Recherche de lieux : Photon / OpenStreetMap.</small></>}
       {error && <p role="alert" className="error-message">{error}</p>}
     </div>
   </details>

@@ -13,6 +13,7 @@ test('configured Vercel build keeps the Google Photos Picker available', async (
 })
 
 test('unconfigured Vercel build offers the shared album and local upload, not a disabled Picker', async ({ page }) => {
+  test.skip(!!process.env.PUBLIC_BUILD_CONFIGURED_SMOKE, 'requires a public build without an OAuth client ID')
   await page.goto('/#create')
 
   await expect(page.getByRole('link', { name: 'Ouvrir l’album' })).toHaveAttribute('href', albumUrl)

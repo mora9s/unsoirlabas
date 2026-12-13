@@ -2,17 +2,21 @@ import { makeVisayas, visayasId } from '../visayas-demo'
 import FilmExport from './FilmExport'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { readUpcoming, transportModes } from '../upcoming-trips'
+import type { UpcomingTrip } from '../upcoming-trips'
+import type { Draft } from '../journal'
 import { useHydratedJournals } from '../use-hydrated-journals'
 import { journeyDemo, journeyDemoChapters } from '../journey-demo'
 import './journey-player.css'
 
 const icons = { plane: '✈', train: '🚆', car: '🚗', walk: '🚶', boat: '⛴' }
-export default function JourneyPlayer({ id, back, plan }: { id: string; back: () => void; plan: () => void }) {
-  const [stored, setStored] = useState(readUpcoming)
-  const journals = useHydratedJournals()
-  const visayas = useMemo(() => id === 'visayas' ? makeVisayas() : null, [id])
-  const demo = id === 'demo' || id === 'visayas'
-  const trip = visayas ? visayas.trip : demo ? journeyDemo : stored.trips.find(t => t.id === id)
+type JourneySnapshot = { trip: UpcomingTrip; chapters: Draft[] }
+export default function JourneyPlayer({ id, back, plan, snapshot }: { id: string; back: () => void; plan: () => void; snapshot?: JourneySnapshot }) {
+  const legacy = !snapshot
+  const [stored, setStored] = useState(() => legacy ? readUpcoming() : { trips: [], error: '' })
+  const journals = useHydratedJournals(legacy)
+  const visayas = useMemo(() => legacy && id === 'visayas' ? makeVisayas() : null, [id, legacy])
+  const demo = legacy && (id === 'demo' || id === 'visayas')
+  const trip = snapshot?.trip ?? (visayas ? visayas.trip : demo ? journeyDemo : stored.trips.find(t => t.id === id))
   const stops = useMemo(() => trip?.plan?.stops ?? [], [trip])
   const [tab, setTab] = useState<'motion' | 'map'>('motion')
   const [leg, setLeg] = useState(0)
@@ -36,7 +40,7 @@ export default function JourneyPlayer({ id, back, plan }: { id: string; back: ()
   const transportsMissing = stops.slice(1).filter(s => !s.transport).length
   const valid = stops.length >= 2 && !missing && !transportsMissing
   const from = stops[leg], to = stops[leg + 1]
-  const chapters = visayas ? visayas.journal.chapters : demo ? journeyDemoChapters : journals.data.journals.find(j => j.tripId === id)?.chapters ?? []
+  const chapters = snapshot?.chapters ?? (visayas ? visayas.journal.chapters : demo ? journeyDemoChapters : journals.data.journals.find(j => j.tripId === id)?.chapters ?? [])
   const chapter = chapters.find(c => c.id === to?.chapterId)
   const photos = chapter ? [...chapter.media].sort((a, b) => Number(b.id === chapter.coverId) - Number(a.id === chapter.coverId)).slice(0, 3) : []
   const arriving = tab === 'motion' && progress >= 1
@@ -47,9 +51,10 @@ export default function JourneyPlayer({ id, back, plan }: { id: string; back: ()
     const visibility = () => { if (document.hidden) { setPlaying(false); sequence.current = false } }
     const preference = matchMedia('(prefers-reduced-motion: reduce)')
     const change = () => { setReduced(preference.matches); setPlaying(false); sequence.current = false }
-    window.addEventListener('storage', refresh); window.addEventListener('upcoming-trips-updated', refresh); window.addEventListener('trip-journals-updated', refresh); document.addEventListener('visibilitychange', visibility); preference.addEventListener('change', change)
+    if (legacy) { window.addEventListener('storage', refresh); window.addEventListener('upcoming-trips-updated', refresh); window.addEventListener('trip-journals-updated', refresh) }
+    document.addEventListener('visibilitychange', visibility); preference.addEventListener('change', change)
     return () => { window.removeEventListener('storage', refresh); window.removeEventListener('upcoming-trips-updated', refresh); window.removeEventListener('trip-journals-updated', refresh); document.removeEventListener('visibilitychange', visibility); preference.removeEventListener('change', change) }
-  }, [])
+  }, [legacy])
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.origin !== location.origin || event.source !== iframe.current?.contentWindow || event.data?.source !== 'atlas-player') return
@@ -82,10 +87,13 @@ export default function JourneyPlayer({ id, back, plan }: { id: string; back: ()
   useEffect(() => {
     if (!playing || !ready || reduced) return
     let frame: number, previous = performance.now()
+    const end = 1 + 4 / duration
     const tick = (now: number) => {
-      const next = Math.min(1 + 4 / duration, position.current + Math.min((now - previous) / 1000, .1) / duration)
+      const current = position.current
+      // A slow frame can finish the leg, but not consume its newly shown arrival.
+      const next = Math.min(current < 1 ? 1 : end, current + Math.max(0, (now - previous) / 1000) / duration)
       previous = now; seek(next)
-      if (next >= 1 + 4 / duration) {
+      if (next >= end) {
         if (leg < stops.length - 2) { setLeg(l => l + 1); setIllustrated(id === 'visayas' || id === visayasId) }
         else { setPlaying(false); sequence.current = false }
         return

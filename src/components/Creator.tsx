@@ -17,15 +17,22 @@ declare const __VOICE_PRIVATE_BUILD__: boolean
 declare const __GOOGLE_PHOTOS_PUBLIC_BUILD__: boolean
 
 type PickerLaunch = { url: string; open: () => void }
+type Recovery = {
+  read: (scope: string) => { draft?: Draft; expected?: Draft | null; error: string }
+  write: (scope: string, draft: Draft, expected: Draft | null) => Promise<string>
+  discard: typeof discardUnsavedChapter
+  atomicWithSave?: boolean
+}
+const historicalRecovery: Recovery = { read: readUnsavedChapter, write: writeUnsavedChapter, discard: discardUnsavedChapter }
 
-export default function Creator({ initialDraft, onSave, localStore = true, recoveryScope = 'personal:new', personalDestination, firstChapter = false, plannedStep }: { initialDraft?: Draft; onSave: (trip: Trip, draft: Draft, expected: Draft | null) => void | Promise<void>; localStore?: boolean; recoveryScope?: string; personalDestination?: string; firstChapter?: boolean; plannedStep?: PlannedStepLink }) {
-  const [initialSnapshot] = useState(() => initialDraft ? structuredClone(initialDraft) : null)
+export default function Creator({ initialDraft, onSave, localStore = true, recoveryScope = 'personal:new', personalDestination, firstChapter = false, plannedStep, recoveryStore = historicalRecovery, readMedia = mediaBytes, missingChapter = false }: { initialDraft?: Draft; onSave: (trip: Trip, draft: Draft, expected: Draft | null) => void | Promise<void>; localStore?: boolean; recoveryScope?: string; personalDestination?: string; firstChapter?: boolean; plannedStep?: PlannedStepLink; recoveryStore?: Recovery | null; readMedia?: typeof mediaBytes; missingChapter?: boolean }) {
+  const [initialSnapshot, setInitialSnapshot] = useState(() => initialDraft ? structuredClone(initialDraft) : null)
   const [id, setId] = useState(() => initialDraft?.id ?? createId())
-  const [recovery] = useState(() => readUnsavedChapter(recoveryScope))
+  const [recovery] = useState(() => recoveryStore?.read(recoveryScope) ?? { error: '' })
   const [recoveryPending, setRecoveryPending] = useState(Boolean(recovery.draft))
   const [changedSinceOpen, setChangedSinceOpen] = useState(false)
   const [title, setTitle] = useState(initialDraft?.title ?? (plannedStep ? plannedStep.place.slice(0, 120) : personalDestination ? `Une nouvelle journée à ${personalDestination}` : 'Une nouvelle journée aux Philippines'))
-  const plannedLink = initialDraft?.plannedStep ?? plannedStep
+  const [plannedLink, setPlannedLink] = useState(() => initialDraft?.plannedStep ?? plannedStep)
   const [media, setMedia] = useState<Media[]>(initialDraft?.media ?? [])
   const [coverId, setCoverId] = useState(initialDraft?.coverId ?? '')
   const [memories, setMemories] = useState(initialDraft?.memories ?? '')
@@ -33,6 +40,8 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
   const [story, setStory] = useState(initialDraft?.story ?? '')
   const [preview, setPreview] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const saveInFlight = useRef(false)
   const [pickerBusy, setPickerBusy] = useState(false)
   const [pickerLaunch, setPickerLaunch] = useState<PickerLaunch>()
   const [composition, setComposition] = useState<PhotoComposition>()
@@ -60,14 +69,14 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
   }, [])
 
   useEffect(() => {
-    if (!changedSinceOpen || recoveryPending) return
+    if (!recoveryStore || !changedSinceOpen || recoveryPending || saveInFlight.current) return
     const draft: Draft = { id, title: title.trim(), memories, tone, story, media, coverId: cover?.id ?? '', status: 'draft', ...(plannedLink ? { plannedStep: plannedLink } : {}) }
     let active = true
     // Persist the latest editor snapshot after React applies each field update.
     // oxlint-disable-next-line react/set-state-in-effect -- status reflects localStorage quota/corruption result
-    void writeUnsavedChapter(recoveryScope, draft).then(failure => { if (active) setError(failure || recovery.error) })
+    void recoveryStore.write(recoveryScope, draft, initialSnapshot).then(failure => { if (active && failure && !saveInFlight.current) setError(failure) })
     return () => { active = false }
-  }, [changedSinceOpen, recoveryPending, id, title, memories, tone, story, media, cover, coverId, plannedLink, recoveryScope, recovery.error])
+  }, [changedSinceOpen, recoveryPending, id, title, memories, tone, story, media, cover, coverId, plannedLink, recoveryScope, recoveryStore, initialSnapshot])
 
   function changed() {
     setChangedSinceOpen(true)
@@ -77,7 +86,7 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
 
   function resumeRecovery() {
     const draft = recovery.draft
-    if (!draft) return
+    if (!draft || saveInFlight.current) return
     setId(draft.id)
     setTitle(draft.title)
     setMemories(draft.memories)
@@ -85,13 +94,20 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
     setStory(draft.story)
     setMedia(draft.media)
     setCoverId(draft.coverId)
+    if (recovery.expected !== undefined) {
+      setInitialSnapshot(recovery.expected)
+      setPlannedLink(draft.plannedStep)
+    }
     setRecoveryPending(false)
     setRitualMode(false)
     setNotice('Votre brouillon a été repris. Les modifications enregistrées précédemment restent distinctes jusqu’à votre validation.')
   }
 
   async function discardRecovery() {
-    const failure = await discardUnsavedChapter(recoveryScope)
+    if (saveInFlight.current) return
+    saveInFlight.current = true
+    const failure = await recoveryStore?.discard(recoveryScope)
+    saveInFlight.current = false
     if (failure) { setError(failure); return }
     setRecoveryPending(false)
     setChangedSinceOpen(false)
@@ -192,7 +208,7 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
     const requestId = ++compositionRequest.current
     const selected = media
     const payloads = await Promise.all(selected.map(async item => {
-      try { return { id: item.id, bytes: (await mediaBytes(item)).bytes } }
+      try { return { id: item.id, bytes: (await readMedia(item)).bytes } }
       catch { return undefined }
     }))
     if (requestId !== compositionRequest.current) return
@@ -224,8 +240,9 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
   }
 
   async function save() {
-    if (busy || pickerBusy) return
-    changed()
+    if (busy || pickerBusy || saveInFlight.current) return
+    if (!recoveryStore?.atomicWithSave) changed()
+    else { setNotice(''); setError('') }
     if (!story.trim() || !title.trim()) {
       setError('Le titre et le récit sont nécessaires pour enregistrer la journée.')
       return
@@ -233,53 +250,54 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
     const draft: Draft = { id, title: title.trim(), memories, tone, story: story.trim(), media, coverId: cover?.id ?? '', status: 'draft', ...(plannedLink ? { plannedStep: plannedLink } : {}) }
     let durableDraft: Draft = draft
     let trip: Trip = { version: 1, drafts: [] }
-    setBusy(true)
-    if (localStore) {
-      try {
+    saveInFlight.current = true
+    setSaving(true)
+    try {
+      if (recoveryStore?.atomicWithSave) {
+        const failure = await recoveryStore.write(recoveryScope, { ...draft, story }, initialSnapshot)
+        if (failure) throw new Error(failure)
+      }
+      if (localStore) {
         const saved = await savePersonalChapter(draft, initialSnapshot)
         durableDraft = saved.journals.find(item => item.tripId === legacyId)?.chapters.find(item => item.id === id) ?? draft
         const current = readTrip()
         if (current.error) throw new Error(current.error)
         trip = current.trip
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : 'L’enregistrement n’a pas abouti. Votre travail reste ouvert ici.')
-        setBusy(false)
-        return
       }
-    }
-    try {
       await onSave(trip, durableDraft, initialSnapshot)
-      const cleanupError = await discardUnsavedChapter(recoveryScope)
+      const cleanupError = recoveryStore?.atomicWithSave ? '' : await recoveryStore?.discard(recoveryScope)
       if (cleanupError) setError(cleanupError)
     }
     catch (caught) { setError(caught instanceof Error ? caught.message : 'Impossible d’enregistrer ce chapitre. Vos données restent ouvertes ici.') }
-    finally { setBusy(false) }
+    finally { saveInFlight.current = false; setSaving(false) }
   }
+
+  if (missingChapter && !initialSnapshot && !recoveryPending) return <p role="alert">Cette journée n’est plus disponible.</p>
 
   if (ritualMode && !(recoveryPending && recovery.draft)) return <section className="creator page-width evening-ritual" data-testid="creator" aria-labelledby="evening-ritual-title">
     <header className="workspace-heading"><p className="eyebrow">Carnet personnel · {personalDestination}</p><h1 id="evening-ritual-title">Le rituel du soir</h1><p>Un souvenir suffit. Racontez-le ou écrivez quelques lignes, puis choisissez vos photos.</p>{plannedLink && <p className="local-note" data-testid="planned-step-context">Étape prévue · {plannedLink.place}. Ce lien situe le chapitre ; il ne raconte pas la journée.</p>}<p className="local-note">Aucune date ni aucun détail ne seront ajoutés à votre récit. Vous relisez et acceptez avant l’enregistrement.</p></header>
-    <div className="ritual-photos"><p className="eyebrow">Vos images · jusqu’à {photoLimit}</p><label className="upload-zone"><Icon name="upload" /><strong>{busy ? 'Préparation des photos…' : 'Choisir quelques photos'}</strong><span>Depuis cet appareil</span><small>{media.length} / {photoLimit} photo{photoLimit > 1 ? 's' : ''} · conservées dans ce carnet privé</small><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/avif" aria-label={`Ajouter jusqu’à ${photoLimit} photos`} onChange={upload} disabled={busy || media.length >= photoLimit} /></label>
+    <div className="ritual-photos" inert={saving}><p className="eyebrow">Vos images · jusqu’à {photoLimit}</p><label className="upload-zone"><Icon name="upload" /><strong>{busy ? 'Préparation des photos…' : 'Choisir quelques photos'}</strong><span>Depuis cet appareil</span><small>{media.length} / {photoLimit} photo{photoLimit > 1 ? 's' : ''} · conservées dans ce carnet privé</small><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/avif" aria-label={`Ajouter jusqu’à ${photoLimit} photos`} onChange={upload} disabled={busy || media.length >= photoLimit} /></label>
       <div className="media-grid">{media.map(item => <article className="media-item ritual-photo" data-testid="ritual-photo" key={item.id}><div className="media-photo"><img src={item.src} alt={`Photo choisie : ${item.name}`} /><button className="remove-media" onClick={() => remove(item)} aria-label={`Supprimer ${item.name}`}><Icon name="close" /></button></div></article>)}</div>
       {picker.enabled && <button className="button button-outline" onClick={() => void importFromGoogle()} disabled={busy || pickerBusy || media.length >= photoLimit}>Choisir depuis Google Photos</button>}
     </div>
     {ritualStep === 'choose' && <div className="ritual-choices">{__VOICE_PRIVATE_BUILD__ && <button className="button" onClick={() => setRitualStep('voice')}>Raconter à voix haute</button>}<button className="button button-outline" onClick={() => setRitualStep('text')}>Écrire quelques lignes</button>{__VOICE_PRIVATE_BUILD__ && <p className="field-hint">La voix utilise le service privé existant si disponible. Sinon, continuez simplement par écrit, même hors ligne.</p>}</div>}
-    {__VOICE_PRIVATE_BUILD__ && ritualStep === 'voice' && <div className="ritual-editor"><VoiceNarration scopeId={personalDestination ? recoveryScope : undefined} onAccept={(nextTitle, nextMemories, nextStory) => { setTitle(nextTitle.trim() || 'Une journée'); setMemories(nextMemories); setStory(nextStory); setRitualStep('review'); setNotice('Votre proposition est prête à relire. Rien n’est enregistré avant votre acceptation.'); setError('') }} /><div className="editor-actions"><button className="button button-outline" onClick={() => setRitualStep('text')}>Écrire quelques lignes</button><button className="text-button" onClick={() => setRitualStep('choose')}>Retour</button></div></div>}
+    {__VOICE_PRIVATE_BUILD__ && ritualStep === 'voice' && <div className="ritual-editor"><VoiceNarration scopeId={recoveryScope} onAccept={(nextTitle, nextMemories, nextStory) => { changed(); setTitle(nextTitle.trim() || 'Une journée'); setMemories(nextMemories); setStory(nextStory); setRitualStep('review'); setNotice('Votre proposition est prête à relire. Votre brouillon reste distinct du carnet jusqu’à l’enregistrement.') }} /><div className="editor-actions"><button className="button button-outline" onClick={() => setRitualStep('text')}>Écrire quelques lignes</button><button className="text-button" onClick={() => setRitualStep('choose')}>Retour</button></div></div>}
     {ritualStep === 'text' && <div className="ritual-editor"><label className="field-label" htmlFor="ritual-text">Quelques mots sur votre journée</label><textarea id="ritual-text" aria-label="Votre texte du soir" rows={5} maxLength={4000} value={memories} onChange={event => { setMemories(event.target.value); setStory(event.target.value); changed() }} placeholder="Écrivez seulement ce dont vous vous souvenez." /><p className="field-hint">Ce texte reste local. Aucun lieu, aucune date et aucun souvenir ne seront devinés.</p><div className="editor-actions"><button className="button" onClick={() => { if (!memories.trim()) { setError('Écrivez quelques mots avant de continuer.'); return }; if (!title.trim()) setTitle('Une journée'); setStory(memories.trim()); setError(''); setRitualStep('review') }}>Relire la proposition</button><button className="text-button" onClick={() => setRitualStep('choose')}>Retour</button></div></div>}
-    {ritualStep === 'review' && <section className="ritual-review" data-testid="ritual-review" aria-labelledby="ritual-review-title"><p className="eyebrow">À relire avant d’accepter</p><h2 id="ritual-review-title">Votre proposition</h2><label className="field-label" htmlFor="ritual-title">Titre</label><input id="ritual-title" value={title} maxLength={120} onChange={event => { setTitle(event.target.value); changed() }} /><label className="field-label" htmlFor="ritual-story">Votre récit</label><textarea id="ritual-story" aria-label="Votre récit relu" rows={7} value={story} onChange={event => { setStory(event.target.value); setMemories(event.target.value); changed() }} /><div className="editor-actions"><button className="button" onClick={() => void save()} disabled={busy || pickerBusy}>Accepter et enregistrer dans {personalDestination}</button><button className="button button-outline" onClick={() => setRitualStep('text')}>Modifier</button></div><p className="field-hint">La proposition reste modifiable. L’enregistrement est explicite et ne publie rien.</p></section>}
-    <div className="feedback" role="status" aria-live="polite">{!online && <p>Hors ligne : le texte et les photos restent disponibles sur cet appareil. La voix distante peut attendre le retour du service.</p>}{busy && <p>Enregistrement en cours…</p>}{notice && <p className="success-message"><Icon name="check" />{notice}</p>}</div>{error && <p role="alert" className="error-message">{error}</p>}
-    <button className="text-button ritual-workshop-link" onClick={() => setRitualMode(false)}>Ouvrir l’atelier complet</button>
+    {ritualStep === 'review' && <section className="ritual-review" inert={saving} data-testid="ritual-review" aria-labelledby="ritual-review-title"><p className="eyebrow">À relire avant d’accepter</p><h2 id="ritual-review-title">Votre proposition</h2><label className="field-label" htmlFor="ritual-title">Titre</label><input id="ritual-title" value={title} maxLength={120} onChange={event => { setTitle(event.target.value); changed() }} /><label className="field-label" htmlFor="ritual-story">Votre récit</label><textarea id="ritual-story" aria-label="Votre récit relu" rows={7} value={story} onChange={event => { setStory(event.target.value); setMemories(event.target.value); changed() }} /><div className="editor-actions"><button className="button" onClick={() => void save()} disabled={busy || pickerBusy || saving}>Accepter et enregistrer dans {personalDestination}</button><button className="button button-outline" onClick={() => setRitualStep('text')}>Modifier</button></div><p className="field-hint">La proposition reste modifiable. L’enregistrement est explicite et ne publie rien.</p></section>}
+    <div className="feedback" role="status" aria-live="polite">{!online && <p>Hors ligne : le texte et les photos restent disponibles sur cet appareil. La voix distante peut attendre le retour du service.</p>}{saving && <p>Enregistrement en cours…</p>}{notice && <p className="success-message"><Icon name="check" />{notice}</p>}</div>{error && <p role="alert" className="error-message">{error}</p>}
+    <button className="text-button ritual-workshop-link" disabled={saving} onClick={() => setRitualMode(false)}>Ouvrir l’atelier complet</button>
   </section>
 
   if (recoveryPending && recovery.draft) return <section className="workspace-heading page-width recovery-page" data-testid="chapter-recovery" aria-labelledby="chapter-recovery-title">
     <p className="eyebrow">Brouillon local · non enregistré</p><h1 id="chapter-recovery-title">Reprendre votre chapitre ?</h1>
     <p><strong>{recovery.draft.title || 'Chapitre sans titre'}</strong> — ce travail n’a pas remplacé une page déjà enregistrée. Reprenez-le pour continuer, ou abandonnez-le explicitement.</p>
     <div className="recovery-actions"><button className="button" onClick={resumeRecovery}>Reprendre le chapitre</button><button className="button button-outline" onClick={discardRecovery}>Abandonner ce brouillon</button></div>
-    {recovery.error && <p role="alert" className="error-message">{recovery.error}</p>}
+    {error && <p role="alert" className="error-message">{error}</p>}
   </section>
 
   return <section className="creator page-width" data-testid="creator">
     <header className="workspace-heading"><p className="eyebrow">L’atelier du soir <span className="divider">/</span> Créer une journée</p><h1>Les instants passent.<br /><em>Écrivons la suite.</em></h1><p>Vos photos, vos mots. Dix minutes pour ne rien oublier.</p><span className="privacy-note"><Icon name="check" /> Vos choix sont copiés dans le carnet, jamais publiés.</span>{personalDestination && <p className="local-note">Carnet de {personalDestination} sélectionné. Rien n’est enregistré avant votre validation.</p>}</header>
-    <div className="creator-layout"><div className="media-workspace"><div className="step-heading"><span>01</span><div><h2>Les images du jour</h2><p>Choisissez celles qui racontent vraiment.</p></div></div>
+    <div className="creator-layout" inert={saving}><div className="media-workspace"><div className="step-heading"><span>01</span><div><h2>Les images du jour</h2><p>Choisissez celles qui racontent vraiment.</p></div></div>
       {!personalDestination && <aside className="trip-source" aria-labelledby="trip-source-title"><p className="eyebrow">L’album commun</p><h3 id="trip-source-title">{tripAlbum.title}</h3><p>Les deux téléphones, le drone et les appareils photo s’y retrouvent. Ouvrez-le pour vérifier que les souvenirs du jour sont bien réunis.</p><a href={tripAlbum.url} target="_blank" rel="noopener noreferrer">Ouvrir l’album <span aria-hidden="true">↗</span></a></aside>}
       {__GOOGLE_PHOTOS_PUBLIC_BUILD__ && !picker.enabled && picker.reason === 'missing-client-id' ? <div className="google-import" role="note"><div><p className="eyebrow">Souvenirs du jour</p><h3>Ajoutez vos photos au carnet</h3><p>Le sélecteur Google Photos n’est pas configuré sur cette version publique. {personalDestination ? 'Importez vos images depuis cet appareil.' : 'Ouvrez l’album commun ci-dessus pour retrouver vos images, ou importez-les directement depuis cet appareil.'}</p></div></div> : <div className="google-import" aria-labelledby="google-import-title"><div><p className="eyebrow">Photos choisies, seulement</p><h3 id="google-import-title">Votre sélection Google Photos</h3><p>Choisissez les images de cette journée. Elles seront préparées localement pour le carnet, sans publication.</p></div><div className="google-import-actions"><button className="button button-outline" onClick={pickerBusy ? cancelGoogleImport : importFromGoogle} disabled={busy || (!picker.enabled && !pickerBusy)}>{pickerBusy ? 'Annuler l’import Google Photos' : 'Choisir dans Google Photos'}</button>{pickerLaunch && <a className="button" href={pickerLaunch.url} target="_blank" rel="noopener noreferrer" onClick={pickerLaunch.open}>Ouvrir Google Photos pour choisir</a>}{!picker.enabled && <p className="local-note">{picker.reason === 'insecure-context' ? 'La connexion Google nécessite l’adresse sécurisée. Importez les images depuis cet appareil.' : personalDestination ? 'La connexion sécurisée Google Photos reste à activer. En attendant, importez depuis cet appareil.' : 'La connexion sécurisée Google Photos reste à activer. En attendant, ouvrez l’album puis importez depuis cet appareil.'}</p>}</div></div>}
       <label className={`upload-zone ${busy ? 'is-busy' : ''}`}><Icon name="upload" /><strong>{busy ? 'Préparation des photos…' : 'Déposez vos souvenirs ici'}</strong><span>Choisir des photos sur cet appareil</span><small>JPEG, PNG, WebP, GIF, AVIF · {photoLimit} photo{photoLimit > 1 ? 's' : ''} maximum<br />12 Mo par photo · optimisées pour le carnet</small><input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/avif" aria-label="Importer des photos" onChange={upload} disabled={busy || pickerBusy} /></label>
@@ -306,7 +324,7 @@ export default function Creator({ initialDraft, onSave, localStore = true, recov
       <label className="field-label story-label" htmlFor="story">Votre récit, à votre façon</label><textarea ref={storyRef} id="story" rows={10} maxLength={20000} value={story} onChange={event => { setStory(event.target.value); changed() }} aria-describedby="story-hint" /><p className="field-hint" id="story-hint">Chaque phrase est modifiable. Vous pouvez aussi tout écrire vous-même. Limite : 20 000 caractères.</p>
       <div className="editor-actions"><button className="button button-outline" onClick={showPreview}>Prévisualiser <Icon name="book" /></button><span className="local-note">Rien n’est enregistré avant votre validation.</span></div>
     </div></div>
-    <div className="feedback" role="status" aria-live="polite">{!online && <p>Hors ligne : la transcription et le récit vocal ne sont pas garantis. La saisie manuelle et la proposition locale restent disponibles.</p>}{busy && <p>Préparation en cours…</p>}{pickerBusy && <p>Connexion à Google Photos en cours…</p>}{notice && <p className="success-message"><Icon name="check" />{notice}</p>}</div>{error && <p role="alert" className="error-message">{error}</p>}
-    {preview && <section className="day-preview" data-testid="day-preview" tabIndex={-1} ref={previewRef}><div className="preview-ribbon"><span className="eyebrow">03 / Votre nouvelle page</span><span className="status draft"><i />Brouillon</span></div>{cover && <img className="preview-cover" src={cover.src} alt={`Couverture : ${cover.name}`} />}<div className="preview-prose"><p className="eyebrow">{personalDestination ? `${personalDestination} · Carnet personnel` : 'Philippines · Carnet personnel'}</p><h2>{title}</h2>{story.split('\n').filter(Boolean).map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>{media.length > 1 && <div className="preview-album">{media.filter(item => item.id !== cover?.id).map(item => <img key={item.id} src={item.src} alt={`Souvenir : ${item.name}`} />)}</div>}<div className="save-bar"><span>Une page de plus.<br /><small>Enregistrée après validation, jamais publiée.</small></span><button className="button" onClick={save} disabled={busy || pickerBusy}>Ajouter au voyage <Icon name="plus" /></button></div></section>}
+    <div className="feedback" role="status" aria-live="polite">{!online && <p>Hors ligne : la transcription et le récit vocal ne sont pas garantis. La saisie manuelle et la proposition locale restent disponibles.</p>}{busy && <p>Préparation en cours…</p>}{saving && <p>Enregistrement en cours…</p>}{pickerBusy && <p>Connexion à Google Photos en cours…</p>}{notice && <p className="success-message"><Icon name="check" />{notice}</p>}</div>{error && <p role="alert" className="error-message">{error}</p>}
+    {preview && <section className="day-preview" data-testid="day-preview" tabIndex={-1} ref={previewRef}><div className="preview-ribbon"><span className="eyebrow">03 / Votre nouvelle page</span><span className="status draft"><i />Brouillon</span></div>{cover && <img className="preview-cover" src={cover.src} alt={`Couverture : ${cover.name}`} />}<div className="preview-prose"><p className="eyebrow">{personalDestination ? `${personalDestination} · Carnet personnel` : 'Philippines · Carnet personnel'}</p><h2>{title}</h2>{story.split('\n').filter(Boolean).map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>{media.length > 1 && <div className="preview-album">{media.filter(item => item.id !== cover?.id).map(item => <img key={item.id} src={item.src} alt={`Souvenir : ${item.name}`} />)}</div>}<div className="save-bar"><span>Une page de plus.<br /><small>Enregistrée après validation, jamais publiée.</small></span><button className="button" onClick={save} disabled={busy || pickerBusy || saving}>Ajouter au voyage <Icon name="plus" /></button></div></section>}
   </section>
 }

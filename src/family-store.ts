@@ -7,6 +7,7 @@ import {
 } from "./family-logistics";
 import type { FlightPacket, Transfer } from "./family-logistics";
 import { daily } from "./family-programme";
+
 import { fieldTiming, guide, stopMap } from "./field-guide";
 import { kindLabels, places, stages, tasks } from "./family-data";
 import type { Place, StageId } from "./family-data";
@@ -268,7 +269,7 @@ export function validateFamily(v: unknown): v is FamilyState {
   );
 }
 // Read earlier exports without moving a booked date or modifying storage on load.
-function normalizeFamily(value: unknown): unknown {
+export function normalizeFamily(value: unknown): unknown {
   if (!object(value) || !Array.isArray(value.custom)) return value;
   return {
     ...value,
@@ -297,6 +298,7 @@ export function readFamily(): { data: FamilyState; error: string } {
 export function saveFamily(
   update: (latest: FamilyState) => FamilyState,
 ): FamilyState {
+
   const latest = readFamily();
   if (latest.error) throw Error(latest.error);
   const next = update(latest.data);
@@ -364,19 +366,11 @@ export function downloadFile(
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+export function serializeFamilyExport(data: FamilyState, exportedAt = new Date().toISOString()) {
+  return JSON.stringify({ format: "unsoirlabas-family", exportedAt, data }, null, 2);
+}
 export function exportFamily(data: FamilyState) {
-  downloadFile(
-    JSON.stringify(
-      {
-        format: "unsoirlabas-family",
-        exportedAt: new Date().toISOString(),
-        data,
-      },
-      null,
-      2,
-    ),
-    "philippines-2027-preparation.json",
-  );
+  downloadFile(serializeFamilyExport(data), "philippines-2027-preparation.json");
 }
 export function parseFamilyExport(text: string): FamilyState {
   if (text.length > 2000000) throw Error("Fichier trop volumineux.");

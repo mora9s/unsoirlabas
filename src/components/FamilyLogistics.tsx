@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import type { FamilyState } from "../family-store";
 import { money, dateLabel } from "../family-store";
@@ -11,7 +11,7 @@ import {
 } from "../family-logistics";
 import type { FlightPacket, Transfer } from "../family-logistics";
 import type { Stage } from "../family-data";
-type Update = (fn: (data: FamilyState) => FamilyState) => boolean;
+type Update = (fn: (data: FamilyState) => FamilyState) => Promise<boolean>;
 
 export function DecisionForm({
   id,
@@ -22,30 +22,40 @@ export function DecisionForm({
   data: FamilyState;
   update: Update;
 }) {
-  const previous = data.decisions?.[id];
-  function save(e: FormEvent<HTMLFormElement>) {
+  const latest = data.decisions?.[id];
+  const [opening, setOpening] = useState<{ value: typeof latest }>();
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const previous = opening ? opening.value : latest;
+  async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (saving.current) return;
     const fields = new FormData(e.currentTarget);
-    update((d) => ({
-      ...d,
-      decisions: {
-        ...d.decisions,
-        [id]: {
-          due: String(fields.get("due") ?? ""),
-          answer: String(fields.get("answer") ?? "").trim(),
-        },
-      },
-    }));
+    saving.current = true;
+    setBusy(true);
+    const ok = await update((d) => {
+      if (JSON.stringify(d.decisions?.[id]) !== JSON.stringify(previous)) {
+        throw Error("Cette décision a changé dans un autre onglet. Conservez votre brouillon.");
+      }
+      return { ...d, decisions: { ...d.decisions, [id]: {
+        due: String(fields.get("due") ?? ""),
+        answer: String(fields.get("answer") ?? "").trim(),
+      } } };
+    });
+    if (ok) setOpening(undefined);
+    saving.current = false;
+    setBusy(false);
   }
   return (
     <form
       key={JSON.stringify(previous)}
+      onChange={() => { if (!opening) setOpening({ value: latest }); }}
       onSubmit={save}
       className="fp-edit-form"
     >
       <label>
         Échéance
-        <input name="due" type="date" defaultValue={previous?.due} />
+        <input name="due" type="date" defaultValue={previous?.due} readOnly={busy} />
       </label>
       <label>
         Réponse obtenue
@@ -54,9 +64,10 @@ export function DecisionForm({
           rows={2}
           maxLength={1000}
           defaultValue={previous?.answer}
+          readOnly={busy}
         />
       </label>
-      <button className="fp-secondary">Garder ces renseignements</button>
+      <button className="fp-secondary" disabled={busy}>Garder ces renseignements</button>
     </form>
   );
 }
@@ -71,6 +82,9 @@ export function FlightCard({
   const [pending, setPending] = useState<FlightPacket | null>(null);
   const [message, setMessage] = useState("");
   const [beforeImport, setBeforeImport] = useState("");
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const reading = useRef(0);
   function flightSnapshot(d: FamilyState) {
     return JSON.stringify([
       d.flights,
@@ -80,26 +94,31 @@ export function FlightCard({
   async function readFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (!file || saving.current) return;
+    const generation = ++reading.current;
     setPending(null);
     setMessage("");
     try {
       if (file.size > 60000) throw Error();
       const packet: unknown = JSON.parse(await file.text());
+      if (generation !== reading.current) return;
       if (!validFlightPacket(packet)) throw Error();
       setBeforeImport(flightSnapshot(data));
       setPending(packet);
     } catch {
+      if (generation !== reading.current) return;
       setMessage(
         "Choisissez le récapitulatif privé de vols au format JSON. Vos données sont conservées.",
       );
     }
   }
   const flights = pending ?? data.flights;
-  function apply() {
-    if (!pending) return;
+  async function apply() {
+    if (!pending || saving.current) return;
+    saving.current = true;
+    setBusy(true);
     if (
-      update((d) => {
+      await update((d) => {
         if (flightSnapshot(d) !== beforeImport)
           throw Error(
             "Les vols ou leur prix ont changé. Rouvrez le fichier avant de confirmer.",
@@ -121,6 +140,8 @@ export function FlightCard({
       setPending(null);
       setMessage("Confirmation et budget enregistrés sur cet appareil.");
     }
+    saving.current = false;
+    setBusy(false);
   }
   return (
     <section className="fp-backup-panel">
@@ -161,6 +182,7 @@ export function FlightCard({
         <input
           type="file"
           accept=".json,application/json"
+          disabled={busy}
           onChange={readFile}
         />
       </label>
@@ -171,10 +193,10 @@ export function FlightCard({
             Vols internationaux » du budget. Vérifiez le total et le montant
             payé ci-dessus.
           </p>
-          <button className="fp-primary" onClick={apply}>
+          <button className="fp-primary" onClick={apply} disabled={busy}>
             Appliquer la confirmation et son montant
           </button>
-          <button className="fp-secondary" onClick={() => setPending(null)}>
+          <button className="fp-secondary" onClick={() => setPending(null)} disabled={busy}>
             Annuler
           </button>
         </div>
@@ -199,13 +221,16 @@ export function TransferSheet({
   const [editing, setEditing] = useState(false),
     [snapshot, setSnapshot] = useState(""),
     [error, setError] = useState("");
+  const saving = useRef(false);
+  const [busy, setBusy] = useState(false);
   function edit() {
     setSnapshot(JSON.stringify([saved, expense]));
     setEditing(true);
     setError("");
   }
-  function submit(e: FormEvent<HTMLFormElement>) {
+  async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (saving.current) return;
     const form = new FormData(e.currentTarget);
     const t = emptyTransfer();
     for (const k of Object.keys(
@@ -219,7 +244,10 @@ export function TransferSheet({
       setError("Le montant payé dépasse le prix familial saisi.");
       return;
     }
-    const ok = update((d) => {
+    saving.current = true;
+    setBusy(true);
+    setError("");
+    const ok = await update((d) => {
       const row = d.expenses.find((x) => x.id === expenseId);
       if (
         JSON.stringify([d.transfers?.[stage.id] ?? emptyTransfer(), row]) !==
@@ -239,6 +267,8 @@ export function TransferSheet({
         });
       return { ...d, transfers: { ...d.transfers, [stage.id]: t }, expenses };
     });
+    saving.current = false;
+    setBusy(false);
     if (ok) {
       setEditing(false);
       setError("");
@@ -270,7 +300,7 @@ export function TransferSheet({
         <form onSubmit={submit} className="fp-edit-form">
           <label>
             État du transfert
-            <select name="status" defaultValue={saved.status}>
+            <select name="status" defaultValue={saved.status} disabled={busy}>
               {Object.entries(transferStatuses).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
@@ -286,6 +316,7 @@ export function TransferSheet({
                 rows={2}
                 maxLength={1200}
                 defaultValue={saved[key as keyof typeof transferFields]}
+                readOnly={busy}
               />
             </label>
           ))}
@@ -299,6 +330,7 @@ export function TransferSheet({
                 step=".01"
                 max="1000000"
                 defaultValue={expense?.cost}
+                readOnly={busy}
               />
             </label>
             <label>
@@ -310,6 +342,7 @@ export function TransferSheet({
                 step=".01"
                 max="1000000"
                 defaultValue={expense?.paid}
+                readOnly={busy}
               />
             </label>
           </div>
@@ -318,6 +351,7 @@ export function TransferSheet({
               type="checkbox"
               name="quote"
               defaultChecked={expense?.confirmed}
+              disabled={busy}
             />{" "}
             Prix confirmé par le prestataire
           </label>
@@ -326,11 +360,12 @@ export function TransferSheet({
             familial.
           </p>
           {error && <p role="alert">{error}</p>}
-          <button className="fp-primary">Enregistrer le transfert</button>
+          <button className="fp-primary" disabled={busy}>Enregistrer le transfert</button>
           <button
             type="button"
             className="fp-secondary"
             onClick={() => setEditing(false)}
+            disabled={busy}
           >
             Annuler
           </button>

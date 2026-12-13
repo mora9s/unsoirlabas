@@ -110,7 +110,12 @@ test('cleanup preserves actual bytes for unknown fields and wrong-key envelopes'
   const result = await page.evaluate(async () => {
     // @ts-expect-error browser-only Vite module URL
     const media = await import('/src/media-store.ts')
-    const db = await new Promise<IDBDatabase>((resolve, reject) => { const r = indexedDB.open('un-soir-la-bas-media-v1', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('un-soir-la-bas-media-v1', 1)
+      request.onupgradeneeded = () => request.result.createObjectStore('blobs', { keyPath: 'id' })
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
     await new Promise<void>((resolve, reject) => { const tx = db.transaction('blobs', 'readwrite'); tx.objectStore('blobs').put({ id: 'keep-12345678', mime: 'image/jpeg', bytes: new Uint8Array([7, 8, 9]).buffer }); tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error) })
     const chapter = { id: 'c', title: 't', memories: '', tone: '', story: '', media: [{ id: 'm', name: 'm', src: 'idb:media:keep-12345678', storageRef: 'keep-12345678' }], coverId: 'm', status: 'draft' }
     const cases: [string, unknown][] = [

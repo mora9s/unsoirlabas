@@ -19,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -43,6 +44,8 @@ jobs:
         run: npx playwright test tests/public-build.spec.ts tests/google-photos-public-build.spec.ts
         env:
           PUBLIC_BUILD_SMOKE: '1'
+      - name: Transactional workspace, historical transfer and offline boundary
+        run: bash tests/transactional-proof/run-integrated-gate.sh "$RUNNER_TEMP/unsoirlabas-transactional"
 
   backend:
     name: Backend deterministic fixtures

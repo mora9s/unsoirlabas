@@ -1,4 +1,5 @@
 import { createId } from './id'
+import { assertLegacyProgramWritable } from './legacy-consultation'
 import type { Draft, Media } from './journal'
 import { journalsKey, readJournals, validateJournals } from './trip-journals'
 import { readUpcoming, upcomingKey, validateUpcomingTrips } from './upcoming-trips'
@@ -7,6 +8,7 @@ import { withMediaDurabilityLock, persistDraftMediaUnlocked, storedDraft, cleanu
 import { replaceChapter } from './trip-journals'
 
 export async function saveQuickMemory(tripId: string, date: string, stopId: string, text: string, media: Media[]): Promise<string> {
+  assertLegacyProgramWritable()
   return withMediaDurabilityLock(async () => {
   const upcoming = readUpcoming(), stored = readJournals()
   if (upcoming.error || stored.error) throw new Error(upcoming.error || stored.error)

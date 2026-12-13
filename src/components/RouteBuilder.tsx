@@ -13,7 +13,19 @@ type Point = { lat: number; lon: number }
 type Found = Point & { name: string; context: string }
 const blank = () => ({ name: '', date: '', transport: '' as TransportMode | '', chapterId: '' })
 
-export default function RouteBuilder({ stops, chapters, save, tripId }: { tripId?: string; stops: PlanStop[]; chapters: Draft[]; save: (update: (stops: PlanStop[]) => PlanStop[]) => Promise<boolean> }) {
+const dayFormat = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'short' })
+function dayLabel(departure: string, date: string) {
+  const offset = (Date.parse(date) - Date.parse(departure)) / 86400000
+  if (!Number.isInteger(offset) || offset < 0) return date
+  return `J${offset + 1} · ${dayFormat.format(new Date(date))}`
+}
+
+type Props = { departure: string; canTellDay?: boolean; readOnly?: boolean; tripId?: string; stops: PlanStop[]; chapters: Draft[];
+  save: (update: (stops: PlanStop[]) => PlanStop[], onError: (message: string) => void) => Promise<boolean>;
+  removeStop?: (opening: PlanStop, shown: PlanStop[]) => Promise<() => Promise<void>>;
+}
+
+export default function RouteBuilder({ departure, canTellDay, stops, chapters, save, tripId, removeStop, readOnly = false }: Props) {
   const target = useRef<HTMLDivElement>(null)
   const map = useRef<L.Map | null>(null)
   const layer = useRef<L.LayerGroup | null>(null)
@@ -22,6 +34,7 @@ export default function RouteBuilder({ stops, chapters, save, tripId }: { tripId
   const [day, setDay] = useState('*')
   const visible = stops.filter(stop => day === '*' || (stop.date ?? '') === day)
   const [selected, setSelected] = useState<string | null>(null)
+  const openingStop = useRef<PlanStop | null>(null)
   const [point, setPoint] = useState<Point | null>(null)
   const [fields, setFields] = useState(blank)
   const [query, setQuery] = useState('')
@@ -30,7 +43,10 @@ export default function RouteBuilder({ stops, chapters, save, tripId }: { tripId
   const [message, setMessage] = useState('')
   const [tileError, setTileError] = useState(false)
   const request = useRef<AbortController | null>(null)
-  const [undo, setUndo] = useState<{ before: PlanStop[]; after: PlanStop[] } | null>(null)
+  const [undo, setUndo] = useState<(() => Promise<boolean>) | null>(null)
+  const [pending, setPending] = useState(false)
+  const inFlight = useRef(false)
+  const [error, setError] = useState('')
   const initialStops = useRef(stops)
   const chosenIndex = stops.findIndex(s => s.id === selected)
   const first = selected ? chosenIndex === 0 : stops.length === 0
@@ -43,9 +59,11 @@ export default function RouteBuilder({ stops, chapters, save, tripId }: { tripId
     map.current?.fitBounds(bounds, { padding: [35, 35], maxZoom: 12, animate: false })
   }
   function select(id: string) {
+    if (inFlight.current) return
     const stop = stops.find(s => s.id === id)
     if (!stop) return
-    setSelected(id); setPoint(stop.point ?? null); setFields({ name: stop.place, date: stop.date ?? '', transport: stop.transport ?? '', chapterId: stop.chapterId ?? '' }); setMessage('')
+    openingStop.current = stop
+    setSelected(id); setPoint(stop.point ?? null); setFields({ name: stop.place, date: stop.date ?? '', transport: stop.transport ?? '', chapterId: stop.chapterId ?? '' }); setMessage(''); setError('')
     if (stop.point) map.current?.setView([stop.point.lat, nearLongitude(stop.point.lon, longitudeOrigin)], Math.max(map.current.getZoom(), 9), { animate: false })
   }
   useEffect(() => { selectRef.current = select })
@@ -63,20 +81,20 @@ export default function RouteBuilder({ stops, chapters, save, tripId }: { tripId
       setTileError(!images.length || images.some(image => !image.complete || !image.naturalWidth))
     })
     tiles.current = tileLayer.addTo(instance)
-    instance.on('click', (event: L.LeafletMouseEvent) => { const p = event.latlng.wrap(); setPoint({ lat: Number(p.lat.toFixed(6)), lon: Number(p.lng.toFixed(6)) }); setMessage('Position choisie. Nommez le lieu puis enregistrez l’étape.') })
+    instance.on('click', (event: L.LeafletMouseEvent) => { if (inFlight.current || readOnly) return; const p = event.latlng.wrap(); setPoint({ lat: Number(p.lat.toFixed(6)), lon: Number(p.lng.toFixed(6)) }); setMessage('Position choisie. Nommez le lieu puis enregistrez l’étape.') })
     fit(initialStops.current)
     const observer = new ResizeObserver(() => instance.invalidateSize()); observer.observe(target.current)
     return () => { clearTimeout(timeout); observer.disconnect(); instance.remove(); map.current = null; tiles.current = null; request.current?.abort() }
-  }, [])
+  }, [readOnly])
   useEffect(() => {
     const group = layer.current
     if (!group) return
     group.clearLayers()
     const marker = (p: Point, text: string, name: string, id?: string) => {
-      const node = L.marker([p.lat, nearLongitude(p.lon, longitudeOrigin)], { draggable: true, title: name, alt: name, icon: L.divIcon({ className: `route-pin ${id === selected || !id ? 'chosen' : ''}`, html: `<span>${text}</span>`, iconSize: [32,32], iconAnchor: [16,16] }) }).addTo(group)
+      const node = L.marker([p.lat, nearLongitude(p.lon, longitudeOrigin)], { draggable: !pending && !readOnly, title: name, alt: name, icon: L.divIcon({ className: `route-pin ${id === selected || !id ? 'chosen' : ''}`, html: `<span>${text}</span>`, iconSize: [32,32], iconAnchor: [16,16] }) }).addTo(group)
       const tooltip = document.createElement('span'); tooltip.textContent = name; node.bindTooltip(tooltip)
       node.on('click', () => { if (id) selectRef.current(id) })
-      node.on('dragend', () => { if (id) selectRef.current(id); const next = node.getLatLng().wrap(); setPoint({ lat: Number(next.lat.toFixed(6)), lon: Number(next.lng.toFixed(6)) }); setMessage('Position déplacée. Enregistrez pour conserver ce changement.') })
+      node.on('dragend', () => { if (inFlight.current) return; if (id) selectRef.current(id); const next = node.getLatLng().wrap(); setPoint({ lat: Number(next.lat.toFixed(6)), lon: Number(next.lng.toFixed(6)) }); setMessage('Position déplacée. Enregistrez pour conserver ce changement.') })
     }
     stops.forEach((stop, index) => {
       if (day !== '*' && (stop.date ?? '') !== day) return
@@ -90,8 +108,9 @@ export default function RouteBuilder({ stops, chapters, save, tripId }: { tripId
       }
     })
     if (!selected && point) marker(point, '+', 'Nouvelle position')
-  }, [stops, selected, point, longitudeOrigin, day])
+  }, [stops, selected, point, longitudeOrigin, day, pending, readOnly])
   async function search() {
+    if (inFlight.current) return
     request.current?.abort(); const controller = new AbortController(); request.current = controller
     setBusy(true); setFound([]); setMessage('')
     const timeout = setTimeout(() => controller.abort(), 12000)
@@ -105,47 +124,83 @@ export default function RouteBuilder({ stops, chapters, save, tripId }: { tripId
     } catch { if (request.current === controller) setMessage('Recherche indisponible. Vous pouvez choisir un point sur la carte ou utiliser les coordonnées dans la liste des étapes.') }
     finally { clearTimeout(timeout); if (request.current === controller) setBusy(false) }
   }
-  function reset() { setSelected(null); setPoint(null); setFields({...blank(),date:day==='*'?'':day}); setMessage(''); setFound([]) }
+  function reset() { openingStop.current = null; setSelected(null); setPoint(null); setFields({...blank(),date:day==='*'?'':day}); setMessage(''); setError(''); setFound([]) }
+  async function write(action: () => Promise<void>) {
+    if (inFlight.current) return
+    inFlight.current = true
+    setPending(true); setError(''); setMessage('')
+    request.current?.abort(); request.current = null; setBusy(false)
+    try { await action() }
+    catch (error) { setError(error instanceof Error ? error.message : 'La modification du parcours n’a pas été enregistrée.') }
+    finally { inFlight.current = false; setPending(false) }
+  }
   async function persist() {
-    if (!point || !fields.name.trim() || (!first && !fields.transport)) { setMessage('Choisissez une position, un nom et le transport pour y arriver.'); return }
-    const stop: PlanStop = { ...(selected ? stops.find(s => s.id === selected) : {}), id: selected ?? createId(), place: fields.name.trim(), point }
+    if (inFlight.current) return
+    if (!point || !fields.name.trim() || (!first && !fields.transport)) { setError('Choisissez une position, un nom et le transport pour y arriver.'); return }
+    const before = openingStop.current
+    if (selected && (before?.id !== selected || chosenIndex < 0)) { setError('Cette étape a été retirée. Choisissez une autre étape.'); return }
+    const stop: PlanStop = { ...before, id: selected ?? createId(), place: fields.name.trim(), point }
     delete stop.date; delete stop.transport; delete stop.chapterId
     if (fields.date) stop.date = fields.date
     if (fields.transport) stop.transport = fields.transport
     if (fields.chapterId) stop.chapterId = fields.chapterId
-    if (selected && chosenIndex < 0) { setMessage('Cette étape a été retirée. Choisissez une autre étape.'); return }
-    if (await save(current => selected ? mergeStopUpdate(current, stops.find(s => s.id === selected)!, stop) : [...current, stop])) { reset(); setMessage(selected ? 'Étape mise à jour.' : 'Étape ajoutée. Choisissez la prochaine escale.'); setUndo(null) }
+    await write(async () => {
+      if (await save(current => before ? mergeStopUpdate(current, before, stop) : [...current, stop], setError)) {
+        reset(); setMessage(selected ? 'Étape mise à jour.' : 'Étape ajoutée. Choisissez la prochaine escale.'); setUndo(null)
+      }
+    })
   }
   async function remove() {
-    const after = stops.filter(s => s.id !== selected)
-    if (await save(current => { if (JSON.stringify(current) !== JSON.stringify(stops)) throw new Error('Le parcours a changé dans un autre onglet. Rechargez-le avant de retirer une étape.'); return after })) { setUndo({ before: stops, after }); reset(); setMessage('Étape retirée. Vous pouvez annuler ce retrait.') }
+    const opening = openingStop.current
+    if (!selected || opening?.id !== selected) return
+    await write(async () => {
+      let restore: () => Promise<boolean>
+      if (removeStop) {
+        const inverse = await removeStop(opening, stops)
+        restore = async () => { await inverse(); return true }
+      } else {
+        const after = stops.filter(s => s.id !== selected)
+        if (!await save(current => {
+          if (JSON.stringify(current) !== JSON.stringify(stops) || JSON.stringify(current.find(s => s.id === selected)) !== JSON.stringify(opening)) {
+            throw new Error('Le parcours a changé dans un autre onglet. Rouvrez l’étape avant de la retirer.')
+          }
+          return after
+        }, setError)) return
+        restore = () => save(current => { if (JSON.stringify(current) !== JSON.stringify(after)) throw new Error('Le parcours a changé dans un autre onglet. Annulation indisponible.'); return stops }, setError)
+      }
+      setUndo(() => restore); reset(); setMessage('Étape retirée. Vous pouvez annuler ce retrait.')
+    })
   }
   return <section className="route-builder" aria-label="Construire le parcours sur la carte">
     <div className="route-builder-heading"><div><p className="eyebrow">Le parcours</p><h2>Une escale, puis la suivante.</h2></div><button className="text-button" onClick={() => fit()}>{day==='*'?'Tout voir sur la carte':'Cadrer cette journée'}</button></div>
-    <label className="route-day-filter">Journée sur la carte<select value={day} onChange={event => { const value=event.target.value;setDay(value);reset();setFields({...blank(),date:value==='*'?'':value});fit(stops.filter(s=>value==='*'||(s.date??'')===value)) }}><option value="*">Tout le voyage</option>{[...new Set(stops.flatMap(s=>s.date?[s.date]:[]))].sort().map(date=><option key={date} value={date}>{date}</option>)}<option value="">À programmer</option></select></label>
+    <label className="route-day-filter">Journée sur la carte<select value={day} disabled={pending} onChange={event => { if (inFlight.current) return; const value=event.target.value;setDay(value);reset();setFields({...blank(),date:value==='*'?'':value});fit(stops.filter(s=>value==='*'||(s.date??'')===value)) }}><option value="*">Tout le voyage</option>{[...new Set(stops.flatMap(s=>s.date?[s.date]:[]))].sort().map(date=><option key={date} value={date}>{dayLabel(departure, date)}</option>)}<option value="">À programmer</option></select></label>
+    {canTellDay && tripId && !pending && !readOnly && day && day !== '*' && visible.length > 0 &&
+      <a className="text-button" href={`#today/${encodeURIComponent(tripId)}/${day}`}>Raconter cette journée</a>}
     <p className="route-map-note">{visible.length} étape(s) affichée(s). Les numéros et l’ordre du voyage sont conservés.</p>
     <div className="route-builder-grid"><div className="route-map-column">
-      <form className="route-search" onSubmit={event => { event.preventDefault(); void search() }}><label>Chercher une ville ou un lieu<input value={query} maxLength={160} onChange={event => { request.current?.abort(); request.current = null; setBusy(false); setFound([]); setQuery(event.target.value) }} placeholder="Un aéroport, une ville, un hôtel…" /></label><button className="button" disabled={busy || !query.trim()}>{busy ? 'Recherche…' : 'Rechercher'}</button></form>
-      {found.length > 0 && <ul className="route-results">{found.map((p, i) => <li key={i}><button onClick={() => { setPoint({ lat: p.lat, lon: p.lon }); setFields(f => ({ ...f, name: p.name.slice(0,160) })); setFound([]); map.current?.setView([p.lat,nearLongitude(p.lon, longitudeOrigin)], 12, { animate: false }) }}>{p.name}<small>{p.context}</small></button></li>)}</ul>}
+      {!readOnly && <form className="route-search" onSubmit={event => { event.preventDefault(); void search() }}><label>Chercher une ville ou un lieu<input value={query} readOnly={pending} maxLength={160} onChange={event => { request.current?.abort(); request.current = null; setBusy(false); setFound([]); setQuery(event.target.value) }} placeholder="Un aéroport, une ville, un hôtel…" /></label><button className="button" disabled={pending || busy || !query.trim()}>{busy ? 'Recherche…' : 'Rechercher'}</button></form>}
+      {found.length > 0 && <ul className="route-results">{found.map((p, i) => <li key={i}><button disabled={pending} onClick={() => { if (inFlight.current) return; setPoint({ lat: p.lat, lon: p.lon }); setFields(f => ({ ...f, name: p.name.slice(0,160) })); setFound([]); map.current?.setView([p.lat,nearLongitude(p.lon, longitudeOrigin)], 12, { animate: false }) }}>{p.name}<small>{p.context}</small></button></li>)}</ul>}
       <div ref={target} className="route-map" aria-label="Carte interactive des étapes" />
-      <p className="route-map-note">Cliquez sur la carte pour choisir un lieu ; déplacez un repère pour ajuster sa position. Pointillés : liaisons illustrées, sans calcul d’itinéraire.</p>
+      <p className="route-map-note">{readOnly ? 'Sélectionnez une étape pour lire sa fiche.' : 'Cliquez sur la carte pour choisir un lieu ; déplacez un repère pour ajuster sa position.'} Pointillés : liaisons illustrées, sans calcul d’itinéraire.</p>
       {tileError && <div className="route-map-error"><p role="status">Le fond de carte ne se charge pas complètement. Vérifiez la connexion ; vos étapes sont conservées.</p><button className="text-button" onClick={() => { setTileError(false); tiles.current?.redraw() }}>Réessayer le fond de carte</button></div>}
     </div><div className="route-editor">
-      <div className="route-editor-heading"><h3>{selected ? 'Modifier cette escale' : stops.length ? 'La prochaine escale' : 'Le point de départ'}</h3>{selected && <button className="text-button" onClick={reset}>Nouvelle escale</button>}</div>
-      <form onSubmit={event => { event.preventDefault(); persist() }}>
-        <label>Nom du lieu<input maxLength={160} required value={fields.name} onChange={event => setFields(f => ({ ...f, name: event.target.value }))} /></label>
+      {!readOnly && <><div className="route-editor-heading"><h3>{selected ? 'Modifier cette escale' : stops.length ? 'La prochaine escale' : 'Le point de départ'}</h3>{selected && <button className="text-button" disabled={pending} onClick={() => { if (!inFlight.current) reset() }}>Nouvelle escale</button>}</div>
+      <form aria-busy={pending} onSubmit={event => { event.preventDefault(); void persist() }}>
+        <label>Nom du lieu<input maxLength={160} required value={fields.name} readOnly={pending} onChange={event => setFields(f => ({ ...f, name: event.target.value }))} /></label>
         <p className="route-position">{point ? `${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}` : 'Recherchez un lieu ou cliquez sur la carte.'}</p>
-        {!first && <label>Comment y arrivez-vous ?<select required value={fields.transport} onChange={event => setFields(f => ({ ...f, transport: event.target.value as TransportMode }))}><option value="">Choisir le transport</option>{Object.entries(transportModes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
-        <label>Date de passage (facultative)<input type="date" value={fields.date} onChange={event => setFields(f => ({ ...f, date: event.target.value }))} /></label>
-        <label>Chapitre à l’arrivée<select value={fields.chapterId} onChange={event => setFields(f => ({ ...f, chapterId: event.target.value }))}><option value="">Associer plus tard</option>{chapters.map(c => <option value={c.id} key={c.id}>{c.title}</option>)}</select></label>
-        <button className="button" disabled={!point || (!selected && stops.length >= 30)}>{selected ? 'Enregistrer cette escale' : 'Ajouter cette escale'}</button>
+        {!first && <label>Comment y arrivez-vous ?<select required value={fields.transport} disabled={pending} onChange={event => setFields(f => ({ ...f, transport: event.target.value as TransportMode }))}><option value="">Choisir le transport</option>{Object.entries(transportModes).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
+        <label>Date de passage (facultative)<input type="date" value={fields.date} readOnly={pending} onChange={event => setFields(f => ({ ...f, date: event.target.value }))} /></label>
+        <label>Chapitre à l’arrivée<select value={fields.chapterId} disabled={pending} onChange={event => setFields(f => ({ ...f, chapterId: event.target.value }))}><option value="">Associer plus tard</option>{fields.chapterId && !chapters.some(c => c.id === fields.chapterId) && <option value={fields.chapterId}>Chapitre indisponible</option>}{chapters.map(c => <option value={c.id} key={c.id}>{c.title}</option>)}</select></label>
+        <button className="button" disabled={pending || !point || (!selected && stops.length >= 30)}>{pending ? 'Enregistrement…' : selected ? 'Enregistrer cette escale' : 'Ajouter cette escale'}</button>
       </form>
-      {selected && (() => {const stop=stops.find(s=>s.id===selected);const chapter=chapters.find(c=>c.id===stop?.chapterId);return <aside className="route-practical" aria-label="Fiche de l’escale">{stop?.time && <p>{stop.time}</p>}{stop?.address && <p>{stop.address}</p>}{stop?.booking && <p>Réservation : {stop.booking}</p>}{stop?.notes && <p>{stop.notes}</p>}{chapter && <><div className="route-memory-photos">{chapter.media.slice(0,3).map(photo=><img key={photo.id} src={photo.src} alt={photo.name}/>)}</div>{tripId && <a href={`#journey/${encodeURIComponent(tripId)}/${encodeURIComponent(chapter.id)}`}>Lire les souvenirs de cette escale →</a>}</>}</aside>})()}
-      {selected && <button className="text-button" onClick={remove}>Retirer cette escale</button>}
+      </>}
+      {selected && (() => {const stop=stops.find(s=>s.id===selected);const chapter=chapters.find(c=>c.id===stop?.chapterId) ?? chapters.find(c=>c.plannedStep?.tripId===tripId && c.plannedStep?.stepId===stop?.id);return <aside className="route-practical" aria-label="Fiche de l’escale">{stop?.time && <p>{stop.time}</p>}{stop?.address && <p>{stop.address}</p>}{stop?.booking && <p>Réservation : {stop.booking}</p>}{stop?.notes && <p>{stop.notes}</p>}{chapter && <><div className="route-memory-photos">{chapter.media.slice(0,3).map(photo=><img key={photo.id} src={photo.src} alt={photo.name}/>)}</div>{tripId && <a href={`#journey/${encodeURIComponent(tripId)}/${encodeURIComponent(chapter.id)}`}>Lire les souvenirs de cette escale →</a>}</>}</aside>})()}
+      {!readOnly && selected && <button className="text-button" disabled={pending} onClick={remove}>Retirer cette escale</button>}
       {message && <p role="status" className="route-message">{message}</p>}
-      {undo && <button className="text-button" onClick={async () => { if (JSON.stringify(stops) !== JSON.stringify(undo.after)) { setMessage('Le parcours a changé depuis ce retrait. Annulation indisponible.'); setUndo(null); return }; if (await save(current => { if (JSON.stringify(current) !== JSON.stringify(undo.after)) throw new Error('Le parcours a changé dans un autre onglet. Annulation indisponible.'); return undo.before })) { setUndo(null); setMessage('Étape rétablie.') } }}>Annuler le retrait</button>}
+      {error && <p role="alert" className="error-message">{error}</p>}
+      {undo && <button className="text-button" disabled={pending} onClick={() => void write(async () => { if (await undo()) { setUndo(null); setMessage('Étape rétablie.') } })}>Annuler le retrait</button>}
     </div></div>
-    <ol className="route-stop-strip">{stops.map((stop, index) => (day === '*' || (stop.date ?? '') === day) && <li key={stop.id}><button aria-pressed={selected === stop.id} onClick={() => select(stop.id)}><span>{index + 1}</span><strong>{stop.place}</strong><small>{!stop.point ? 'À situer' : index === 0 ? 'Départ' : stop.transport ? transportModes[stop.transport] : 'Transport à choisir'}</small></button></li>)}</ol>
+    <ol className="route-stop-strip">{stops.map((stop, index) => (day === '*' || (stop.date ?? '') === day) && <li key={stop.id}><button aria-pressed={selected === stop.id} disabled={pending} onClick={() => select(stop.id)}><span>{index + 1}</span><strong>{stop.place}</strong><small>{!stop.point ? 'À situer' : index === 0 ? 'Départ' : stop.transport ? transportModes[stop.transport] : 'Transport à choisir'}</small></button></li>)}</ol>
     <p className="route-map-note">La recherche de lieux utilise Photon / OpenStreetMap. Après avoir changé l’ordre des étapes, vérifiez le transport vers chacune.</p>
   </section>
 }

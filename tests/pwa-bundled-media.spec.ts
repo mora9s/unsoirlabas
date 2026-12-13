@@ -94,18 +94,25 @@ test('serves the last video bytes for an offline suffix range', async ({ page, c
 test('deletes the partial shell and rejects installation when a mandatory precache entry fails', async () => {
   const listeners = new Map<string, (event: { waitUntil: (promise: Promise<unknown>) => void }) => void>()
   const deleted: string[] = []
+  const writes: string[] = []
   const self = {
+    registration: { scope: 'http://127.0.0.1:4673/', active: null },
+    navigator: {},
     addEventListener: (name: string, listener: (event: { waitUntil: (promise: Promise<unknown>) => void }) => void) => listeners.set(name, listener),
-    skipWaiting: async () => undefined,
-    clients: { claim: async () => undefined },
   }
   const caches = {
-    open: async () => ({ addAll: async () => { throw new Error('mandatory precache request failed') } }),
+    open: async () => ({ put: async (path: string) => { writes.push(path) }, delete: async () => false }),
     delete: async (name: string) => { deleted.push(name); return true },
     keys: async () => [],
   }
+  const html = readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8')
+  const requests: string[] = []
+  const fetch = async ({ url }: { url: string }) => {
+    requests.push(url)
+    return url === '/' ? new Response(html, { headers: { 'content-type': 'text/html' } }) : new Response(null, { status: 404 })
+  }
   const script = readFileSync(new URL('../dist/offline-worker.js', import.meta.url), 'utf8')
-  runInNewContext(script, { self, caches, Promise, Math, Response, Request: class { constructor(public url: string) {} }, URL })
+  runInNewContext(script, { self, caches, fetch, Promise, Math, Response, Request: class { constructor(public url: string) {} }, URL })
   let installation!: Promise<unknown>
   listeners.get('install')!({ waitUntil: promise => { installation = promise } })
   let failure: unknown
@@ -114,7 +121,9 @@ test('deletes the partial shell and rejects installation when a mandatory precac
   } catch (error) {
     failure = error
   }
-  expect(String(failure)).toContain('mandatory precache request failed')
+  expect(requests).toEqual(['/', '/favicon.svg'])
+  expect(writes).toEqual(['/']) // Partial data was written but no receipt was published.
+  expect(String(failure)).toContain('Invalid shell')
   expect(deleted).toHaveLength(1)
   expect(deleted[0]).toMatch(/^unsoirlabas-offline-[a-f0-9]{16}$/)
 })

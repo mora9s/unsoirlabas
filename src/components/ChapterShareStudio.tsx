@@ -122,6 +122,7 @@ export default function ChapterShareStudio({ draft, destination, departure, retu
       try {
         for (let index = 0; index < pages.length; index++) {
           const blob = await renderPage(pages[index].media, pages[index].text, outputFormat, index, pages.length, () => active)
+          if (!active) return
           created.push(URL.createObjectURL(blob))
         }
         if (active) setPreviewUrls(created)

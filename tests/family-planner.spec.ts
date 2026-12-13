@@ -97,6 +97,8 @@ test("le carnet familial est créé sur demande sans récit fictif ni doublon", 
   );
   expect(trips).toHaveLength(1);
   expect(trips[0].plan.stops).toHaveLength(5);
+  expect(trips[0].departure).toBe("2027-02-17");
+  expect(trips[0].endDate).toBe("2027-03-09");
   await page.goto("/#philippines");
   await page.getByRole("button", { name: "Notre carnet ↗" }).click();
   expect(

@@ -4,8 +4,16 @@ import { unzipSync } from 'fflate'
 
 const journalKey = 'un-soir-la-bas-journals-v1'
 const mainKey = 'philippines-trip'
-const photoBytes = Buffer.from('/9j/2Q==', 'base64')
-const dataUrl = `data:image/jpeg;base64,${photoBytes.toString('base64')}`
+async function syntheticPhoto(page: import('@playwright/test').Page) {
+  return page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 8
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#29557f'
+    ctx.fillRect(0, 0, 8, 8)
+    return canvas.toDataURL('image/jpeg')
+  })
+}
 
 async function loadModules(page: import('@playwright/test').Page) {
   await page.goto('/')
@@ -20,6 +28,8 @@ async function loadModules(page: import('@playwright/test').Page) {
 
 test('copie de lecture embarque les octets d’une photo IDB hydratée et conserve l’échappement/CSP', async ({ page }) => {
   await loadModules(page)
+  const dataUrl = await syntheticPhoto(page)
+  const photoBytes = Buffer.from(dataUrl.split(',')[1], 'base64')
   const result = await page.evaluate(async ({ dataUrl }) => {
     // @ts-expect-error browser-only Vite module URLs
     const [journals, media, exports] = await Promise.all([
@@ -56,6 +66,7 @@ test('copie de lecture embarque les octets d’une photo IDB hydratée et conser
 
 test('archive de sauvegarde attend le verrou avant de lire le journal et le conserve jusqu’aux octets ZIP', async ({ page, context }, testInfo) => {
   await page.goto('/')
+  const dataUrl = await syntheticPhoto(page)
   await page.evaluate(async ({ journalKey, mainKey, dataUrl }) => {
     const main = { version: 1, drafts: [] }
     localStorage.setItem(mainKey, JSON.stringify(main))
@@ -97,6 +108,8 @@ test('archive de sauvegarde attend le verrou avant de lire le journal et le cons
   const snapshot = JSON.parse(new TextDecoder().decode(zip['personal-journals.json']))
   expect(snapshot.journals[0].destination).toBe('Avant')
   expect(snapshot.journals[0].chapters[0].story).toBe('version avant')
-  expect(Object.keys(zip)).toContain('personal/001-snapshot-trip/001-snapshot-chapter/001-snapshot-photo.jpg')
+  const photoPath = 'personal/001-snapshot-trip/001-snapshot-chapter/001-snapshot-photo.jpg'
+  expect(Object.keys(zip)).toContain(photoPath)
+  expect(Buffer.from(zip[photoPath])).toEqual(Buffer.from(dataUrl.split(',')[1], 'base64'))
   await second.close()
 })

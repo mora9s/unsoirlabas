@@ -1,0 +1,35 @@
+import { expect, test } from '@playwright/test'
+
+test('build public : modifier les deux chapitres, conserver le lien et relire la photo après recharge', async ({ page }) => {
+  const base = { id: 'plain', title: 'Libre fictif', story: 'Texte initial', memories: '', tone: '', media: [], coverId: '', status: 'draft' }
+  const linked = { ...base, id: 'linked', title: 'Lié fictif', plannedStep: { tripId: 'fixture', stepId: 'stop', place: 'Lieu fictif' } }
+  const journal = { version: 1, journals: [{ tripId: 'fixture', destination: 'Destination fictive', departure: '', chapters: [base, linked] }] }
+  await page.addInitScript(data => { if (!sessionStorage.getItem('seed')) { localStorage.setItem('un-soir-la-bas-journals-v1', JSON.stringify(data)); sessionStorage.setItem('seed','1') } }, journal)
+  await page.goto('/#trip-create/fixture/plain')
+  await expect(page.getByTestId('creator')).toBeVisible()
+  const workshop = page.getByRole('button', { name: 'Ouvrir l’atelier complet' })
+  if (await workshop.isVisible()) await workshop.click()
+  await page.getByLabel('Le titre de votre journée').fill('Libre modifié')
+  await page.locator('[aria-label="Importer des photos"]:visible').first().setInputFiles('public/assets/el-nido-bay.jpg')
+  await page.getByRole('button', { name: 'Prévisualiser', exact: true }).click()
+  await page.getByRole('button', { name: /Enregistrer|Ajouter au voyage/ }).click()
+  await expect(page.getByTestId('custom-chapter').getByRole('heading', { name: 'Libre modifié' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByTestId('custom-chapter').getByRole('heading', { name: 'Libre modifié' })).toBeVisible()
+  const picture = page.getByTestId('custom-chapter').locator('img').first()
+  await expect(picture).toHaveJSProperty('complete', true)
+  expect(await picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0)
+  await page.goto('/#trip-create/fixture/linked')
+  await expect(page.getByTestId('creator')).toBeVisible()
+  if (await workshop.isVisible()) await workshop.click()
+  await page.getByLabel('Le titre de votre journée').fill('Lié modifié')
+  await page.getByRole('button', { name: 'Prévisualiser', exact: true }).click()
+  await page.getByRole('button', { name: /Enregistrer|Ajouter au voyage/ }).click()
+  await expect(page.getByTestId('custom-chapter').getByRole('heading', { name: 'Lié modifié' })).toBeVisible()
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('un-soir-la-bas-journals-v1')!).journals[0].chapters)
+  expect(stored[0].media[0].src).toMatch(/^idb:media:/)
+  expect(stored[1].plannedStep).toEqual(linked.plannedStep)
+  await page.goto('/#trip-create/fixture/planned/stop/Lieu%20fictif')
+  await expect(page.getByRole('alert').filter({ hasText: /consultation/i })).toBeVisible()
+  await expect(page.getByTestId('creator')).toHaveCount(0)
+})
