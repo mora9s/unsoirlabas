@@ -143,9 +143,11 @@ def test_private_auth_fails_closed_and_protects_reads_and_mutations(tmp_path):
     started = authorized.post("/api/voice/recordings/abcdefgh/transcriptions", json={"idempotencyKey": "transcribe-auth"}, headers={"X-Un-Soir-Request": "voice-v1"})
     assert started.status_code == 202
     assert authorized.get(f"/api/voice/jobs/{started.json()['jobId']}").status_code == 200
+    assert wait_job(authorized, started.json()["jobId"])["status"] == "completed"
     draft = authorized.post("/api/voice/recordings/abcdefgh/drafts", json={"idempotencyKey": "draft-auth", "transcriptVersion": 1, "segments": [{"id": "S1", "start": 0, "end": 1, "text": "Bonjour Marie 42"}]}, headers={"X-Un-Soir-Request": "voice-v1"})
     assert draft.status_code == 202
     assert authorized.get(f"/api/voice/jobs/{draft.json()['jobId']}").status_code == 200
+    assert wait_job(authorized, draft.json()["jobId"])["status"] == "completed"
     assert authorized.delete("/api/voice/recordings/abcdefgh", headers={"X-Un-Soir-Request": "voice-v1"}).status_code == 200
 
 
